@@ -14,20 +14,20 @@ and merged into `develop`.
 
 **Exit:** an empty app builds in CI on every PR.
 
-## M1 — Animation prototype
+## M1 — Animation prototype ✅
 
 Only the pill and its motion. No real data.
 
-- [ ] Topmost, non-activating Win32 window, top center of the primary monitor, Per-Monitor DPI V2
-- [ ] DirectComposition + Direct2D pipeline
-- [ ] Squircle geometry with continuous corners
-- [ ] Spring engine with the `smooth`, `snappy` and `bouncy` presets
-- [ ] Frame loop paced by `DCompositionWaitForCompositorClock` that stops when springs settle
-- [ ] State machine with placeholder states: Idle → Compact → Expanded
-- [ ] Hover expands, click expands fully, leaving collapses; interruptions keep velocity
-- [ ] Shape-based hit testing (clicks outside the shape pass through)
-- [ ] Debug hotkeys to trigger states and a live readout of spring values for tuning
-- [ ] Tuned values recorded in ANIMATION.md
+- [x] Topmost, non-activating Win32 window, top center of the primary monitor, Per-Monitor DPI V2
+- [x] DirectComposition + Direct2D pipeline
+- [x] Squircle geometry with continuous corners
+- [x] Spring engine with the `smooth`, `snappy` and `bouncy` presets
+- [x] Frame loop paced by `DCompositionWaitForCompositorClock` that stops when springs settle
+- [x] State machine with placeholder states: Idle → Compact → Expanded
+- [x] Hover expands, click expands fully, leaving collapses; interruptions keep velocity
+- [x] Shape-based hit testing (clicks outside the shape pass through)
+- [x] Debug hotkeys to trigger states and a live readout of spring values for tuning
+- [x] Tuned values recorded in ANIMATION.md
 
 **Exit:** transitions look right by eye at 60 Hz and 144 Hz; 0% CPU when idle.
 
