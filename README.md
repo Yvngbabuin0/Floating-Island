@@ -50,7 +50,9 @@ cargo run
 
 Debug builds open a console with logs and enable the debug hotkeys described
 in [docs/ANIMATION.md](docs/ANIMATION.md#debug-controls-debug-builds).
-Quit with **Ctrl+Alt+Q** (there is no tray icon until M2).
+The island adds a pill icon to the notification area (Windows 11 puts new
+icons under the "Show hidden icons" arrow; drag it to the taskbar to keep it
+visible). Click it for **Open config** and **Quit**. **Ctrl+Alt+Q** also quits.
 
 ## Configuration
 
@@ -65,7 +67,8 @@ every option, its default and a comment explaining it (see
 | `behavior` | `collapse_delay_ms` | `250` | Wait before collapsing after the pointer leaves |
 | `features` | `gaming_mode` | `true` | Hide in fullscreen apps and games |
 
-Changes apply on the next start. Missing keys keep their default. If the file
+**Open config** in the tray menu opens the file in the app registered for
+`.toml` files, or in Notepad. Changes apply on the next start. Missing keys keep their default. If the file
 has a mistake (a misspelled key, an unknown preset, a wrong type), the island
 logs where it is and runs with the defaults, without changing the file. To use
 another file, set `FLOATING_ISLAND_CONFIG` to its path.

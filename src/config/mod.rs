@@ -6,7 +6,7 @@
 //! value. If the file can't be read or parsed, the island logs why and runs
 //! with the defaults, without touching the file.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use serde::Deserialize;
@@ -137,11 +137,7 @@ pub fn load() -> Config {
             }
         },
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            let created = path
-                .parent()
-                .map_or(Ok(()), fs::create_dir_all)
-                .and_then(|()| fs::write(&path, DEFAULT_CONFIG));
-            match created {
+            match write_default(&path) {
                 Ok(()) => eprintln!("[config] created {}", path.display()),
                 Err(error) => eprintln!("[config] could not create {}: {error}", path.display()),
             }
@@ -155,6 +151,14 @@ pub fn load() -> Config {
             Config::default()
         }
     }
+}
+
+/// Writes [`DEFAULT_CONFIG`] to `path`, creating its folder if needed.
+pub fn write_default(path: &Path) -> io::Result<()> {
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(path, DEFAULT_CONFIG)
 }
 
 #[cfg(test)]

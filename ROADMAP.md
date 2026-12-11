@@ -34,7 +34,7 @@ Only the pill and its motion. No real data.
 ## M2 — Core shell
 
 - [x] Gaming mode: auto-hide in fullscreen / Direct3D exclusive apps
-- [ ] Tray icon with Quit and Open config
+- [x] Tray icon with Quit and Open config
 - [x] TOML config (position offset, presets, feature toggles)
 - [ ] Start with Windows (optional)
 - [ ] Reduced motion support
