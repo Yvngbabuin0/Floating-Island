@@ -23,12 +23,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
     HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, SPI_SETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_POPUP,
+    PostQuitMessage, RegisterClassExW, SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE,
+    WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
+    WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Result, w};
 
@@ -366,6 +366,24 @@ impl App {
         }
     }
 
+    /// Resolution, monitor layout, primary monitor or work area changed:
+    /// move to the (possibly new) primary monitor.
+    fn on_display_changed(&mut self) {
+        place_window(self.hwnd, self.dpi, &self.config.position);
+        // Moving onto a monitor with another scale can send WM_DPICHANGED
+        // while the app is still borrowed here, which drops it. Check the
+        // window's DPI after the move instead.
+        // SAFETY: plain query about our own window.
+        let dpi = unsafe { GetDpiForWindow(self.hwnd) }.max(96);
+        if dpi != self.dpi {
+            eprintln!("[display] DPI {} -> {dpi} after moving", self.dpi);
+            self.on_dpi_changed(dpi);
+        } else {
+            self.region = None;
+            self.render();
+        }
+    }
+
     fn on_dpi_changed(&mut self, dpi: u32) {
         self.dpi = dpi.max(96);
         place_window(self.hwnd, self.dpi, &self.config.position);
@@ -507,11 +525,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             with_app(|app| app.set_reduced_motion(reduced_motion()))
         }
         WM_DPICHANGED => with_app(|app| app.on_dpi_changed((wparam.0 & 0xFFFF) as u32)),
-        WM_DISPLAYCHANGE => with_app(|app| {
-            place_window(app.hwnd, app.dpi, &app.config.position);
-            app.region = None;
-            app.render();
-        }),
+        // The primary monitor changing always changes the work area too.
+        WM_DISPLAYCHANGE => with_app(App::on_display_changed),
+        WM_SETTINGCHANGE if wparam.0 == SPI_SETWORKAREA.0 as usize => {
+            with_app(App::on_display_changed)
+        }
         WM_DESTROY => {
             // SAFETY: ends the message loop on this thread.
             unsafe { PostQuitMessage(0) };
@@ -591,25 +609,38 @@ fn new_island(config: &Config, reduced_motion: bool) -> Island {
 /// Places the canvas at the top center of the primary monitor, moved by the
 /// configured offset (in DIPs).
 fn place_window(hwnd: HWND, dpi: u32, offset: &Position) {
-    let (w, h) = canvas_pixels(dpi as f32);
-    let Some(m) = primary_monitor() else {
+    let Some(monitor) = primary_monitor() else {
         return;
     };
-    let scale = dpi as f32 / 96.0;
-    let dx = (offset.offset_x * scale).round() as i32;
-    let dy = (offset.offset_y * scale).round() as i32;
+    let r = window_rect(monitor, dpi, offset);
     // SAFETY: moves our own window.
     unsafe {
-        let x = m.left + (m.right - m.left - w as i32) / 2 + dx;
         let _ = SetWindowPos(
             hwnd,
             None,
-            x,
-            m.top + dy,
-            w as i32,
-            h as i32,
+            r.left,
+            r.top,
+            r.right - r.left,
+            r.bottom - r.top,
             SWP_NOACTIVATE | SWP_NOZORDER,
         );
+    }
+}
+
+/// Where the canvas goes on `monitor` (physical pixels) at `dpi`.
+fn window_rect(monitor: RECT, dpi: u32, offset: &Position) -> RECT {
+    let (w, h) = canvas_pixels(dpi as f32);
+    let (w, h) = (w as i32, h as i32);
+    let scale = dpi as f32 / 96.0;
+    let left = monitor.left
+        + (monitor.right - monitor.left - w) / 2
+        + (offset.offset_x * scale).round() as i32;
+    let top = monitor.top + (offset.offset_y * scale).round() as i32;
+    RECT {
+        left,
+        top,
+        right: left + w,
+        bottom: top + h,
     }
 }
 
@@ -630,5 +661,61 @@ fn register_hotkeys(hwnd: HWND) {
         if unsafe { RegisterHotKey(Some(hwnd), id, mods, key as u32) }.is_err() {
             eprintln!("[hotkey] Ctrl+Alt+{key} is taken by another app");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FULL_HD: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+
+    fn size(r: RECT) -> (i32, i32) {
+        (r.right - r.left, r.bottom - r.top)
+    }
+
+    #[test]
+    fn centered_at_the_top_at_every_scale() {
+        for (dpi, expected) in [(96, (460, 220)), (120, (575, 275)), (144, (690, 330))] {
+            let r = window_rect(FULL_HD, dpi, &Position::default());
+            assert_eq!(size(r), expected, "dpi {dpi}");
+            assert_eq!(r.top, 0);
+            // Same gap on both sides (within a pixel of rounding).
+            assert!((r.left - (1920 - r.right)).abs() <= 1, "dpi {dpi}: {r:?}");
+        }
+    }
+
+    #[test]
+    fn offset_scales_with_dpi() {
+        let offset = Position {
+            offset_x: -100.0,
+            offset_y: 20.0,
+        };
+        let at_96 = window_rect(FULL_HD, 96, &offset);
+        let at_144 = window_rect(FULL_HD, 144, &offset);
+        let centered_144 = window_rect(FULL_HD, 144, &Position::default());
+        assert_eq!(at_96.top, 20);
+        assert_eq!(at_144.top, 30);
+        assert_eq!(at_144.left, centered_144.left - 150);
+    }
+
+    #[test]
+    fn follows_a_monitor_that_is_not_at_the_origin() {
+        // A 4K monitor whose rectangle doesn't start at (0, 0).
+        let monitor = RECT {
+            left: 1920,
+            top: -200,
+            right: 1920 + 3840,
+            bottom: -200 + 2160,
+        };
+        let r = window_rect(monitor, 192, &Position::default());
+        assert_eq!(size(r), (920, 440));
+        assert_eq!(r.top, -200);
+        assert_eq!(r.left, 1920 + (3840 - 920) / 2);
     }
 }
