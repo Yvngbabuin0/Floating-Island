@@ -3,6 +3,18 @@
 Newest first. Each entry says what was decided and why. Change a decision with a
 new entry, not by editing an old one.
 
+## 2026-12-11 — M1 implementation choices
+
+- **Hit testing with a window region.** The window covers a fixed canvas; a
+  rounded region follows the island's bounds so clicks elsewhere reach the
+  windows below. `HTTRANSPARENT` only passes clicks to windows of the same
+  thread, and a mouse hook would add latency to all input, which hurts games.
+- **One surface, redrawn per frame while animating.** The island is a single
+  small shape, so a full redraw is cheaper than managing partial updates.
+- **Placeholder content** is drawn into a command list and composited through
+  a Gaussian blur, inside a layer masked by the island shape.
+- **Quit with Ctrl+Alt+Q** until the tray icon lands in M2.
+
 ## 2026-12-11 — Collaboration workflow
 
 - Two long-lived branches: `main` (releases) and `develop` (integration).

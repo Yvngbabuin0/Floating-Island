@@ -85,3 +85,34 @@ the GPU with Direct2D effects:
 The first milestone (M1 in the [roadmap](../ROADMAP.md)) is a prototype that
 only animates the pill between states, so we can tune these values by eye
 before building features. Record the final values here.
+
+### Current values (M1 starting point, not tuned yet)
+
+All values live in `src/island/mod.rs` and `src/anim/mod.rs`.
+
+| State | Width × height (DIP) | Corner radius |
+|---|---|---|
+| Idle | 126 × 36 | 18 (pill) |
+| Compact (hover) | 240 × 40 | 20 (pill) |
+| Expanded (click) | 400 × 180 | 44, smoothing 0.6 |
+
+| Transition | Value |
+|---|---|
+| Shape, expanding | `snappy` (0.4 s, bounce 0.15) |
+| Shape, collapsing | `smooth` (0.5 s), starts 40 ms after the content fades |
+| Content out | 0.15 s, no bounce |
+| Content in | starts 80 ms after the shape; opacity and blur 0.35 s, scale `snappy` |
+| Content start | scale 0.92, blur 8 DIP |
+| Press | squash to 0.97 with `snappy`, rebound with `bouncy` |
+| Collapse after pointer leaves | 250 ms |
+
+### Debug controls (debug builds)
+
+| Keys | Action |
+|---|---|
+| Ctrl+Alt+1 / 2 / 3 | Force Idle / Compact / Expanded |
+| Ctrl+Alt+S | Toggle slow motion (0.2×) |
+| Ctrl+Alt+Q | Quit (also in release builds) |
+
+The console prints every state change and, when an animation settles, how
+long it took and the frame rate it ran at.

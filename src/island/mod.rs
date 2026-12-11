@@ -1,1 +1,274 @@
 //! Island state machine: Idle → Compact → Expanded → Split.
+//!
+//! The state machine decides the target shape and content; the springs in
+//! [`crate::anim`] move the current values towards it. M1 uses placeholder
+//! content only.
+
+use std::time::{Duration, Instant};
+
+use crate::anim::{Animated, SpringConfig};
+
+/// Size of the window canvas the island is drawn in, in DIPs.
+pub const CANVAS_WIDTH: f32 = 460.0;
+pub const CANVAS_HEIGHT: f32 = 220.0;
+/// Gap between the top of the screen and the island, in DIPs.
+pub const TOP_MARGIN: f32 = 10.0;
+/// Corner smoothing (0 = circular corners, 1 = fully smoothed squircle).
+pub const CORNER_SMOOTHING: f32 = 0.6;
+
+/// Content waits this long after the shape starts moving.
+const CONTENT_DELAY_EXPAND: Duration = Duration::from_millis(80);
+/// When collapsing, the shape waits this long for the content to fade out.
+const SHAPE_DELAY_COLLAPSE: Duration = Duration::from_millis(40);
+/// Pressed scale.
+const PRESS_SCALE: f32 = 0.97;
+/// Incoming content starts at this scale and blur.
+const CONTENT_START_SCALE: f32 = 0.92;
+const CONTENT_START_BLUR: f32 = 8.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Idle,
+    Compact,
+    Expanded,
+}
+
+impl State {
+    fn rank(self) -> u8 {
+        match self {
+            State::Idle => 0,
+            State::Compact => 1,
+            State::Expanded => 2,
+        }
+    }
+
+    /// Target width, height and corner radius in DIPs.
+    fn shape(self) -> (f32, f32, f32) {
+        match self {
+            State::Idle => (126.0, 36.0, 18.0),
+            State::Compact => (240.0, 40.0, 20.0),
+            State::Expanded => (400.0, 180.0, 44.0),
+        }
+    }
+
+    fn content(self) -> Content {
+        match self {
+            State::Idle => Content::None,
+            State::Compact => Content::Compact,
+            State::Expanded => Content::Expanded,
+        }
+    }
+}
+
+/// Which placeholder content is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Content {
+    None,
+    Compact,
+    Expanded,
+}
+
+/// Everything the renderer needs for one frame, in canvas DIPs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    pub center_x: f32,
+    pub top: f32,
+    pub width: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub scale: f32,
+    pub content: Content,
+    pub content_opacity: f32,
+    pub content_scale: f32,
+    pub content_blur: f32,
+}
+
+impl Frame {
+    /// The island's bounds with `scale` applied, as (left, top, right, bottom).
+    pub fn bounds(&self) -> (f32, f32, f32, f32) {
+        let w = self.width * self.scale;
+        let h = self.height * self.scale;
+        let cy = self.top + self.height / 2.0;
+        (
+            self.center_x - w / 2.0,
+            cy - h / 2.0,
+            self.center_x + w / 2.0,
+            cy + h / 2.0,
+        )
+    }
+}
+
+pub struct Island {
+    state: State,
+    width: Animated,
+    height: Animated,
+    radius: Animated,
+    press: Animated,
+    content: Content,
+    pending_content: Option<(Content, Instant)>,
+    content_opacity: Animated,
+    content_scale: Animated,
+    content_blur: Animated,
+}
+
+impl Island {
+    pub fn new() -> Self {
+        let (w, h, r) = State::Idle.shape();
+        Self {
+            state: State::Idle,
+            width: Animated::new(w, 0.05),
+            height: Animated::new(h, 0.05),
+            radius: Animated::new(r, 0.05),
+            press: Animated::new(1.0, 0.0005),
+            content: Content::None,
+            pending_content: None,
+            content_opacity: Animated::new(0.0, 0.002),
+            content_scale: Animated::new(1.0, 0.0005),
+            content_blur: Animated::new(0.0, 0.02),
+        }
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// Changes the target state. Returns `true` if anything changed.
+    pub fn set_state(&mut self, state: State, now: Instant) -> bool {
+        if state == self.state {
+            return false;
+        }
+        let expanding = state.rank() > self.state.rank();
+        self.state = state;
+
+        let (w, h, r) = state.shape();
+        let (config, shape_delay) = if expanding {
+            (SpringConfig::snappy(), Duration::ZERO)
+        } else {
+            (SpringConfig::smooth(), SHAPE_DELAY_COLLAPSE)
+        };
+        self.width.animate_to(w, config, now, shape_delay);
+        self.height.animate_to(h, config, now, shape_delay);
+        self.radius.animate_to(r, config, now, shape_delay);
+
+        // Current content leaves quickly; the new content follows the shape.
+        self.content_opacity
+            .animate_to(0.0, SpringConfig::fade_out(), now, Duration::ZERO);
+        self.pending_content = Some((state.content(), now + CONTENT_DELAY_EXPAND));
+        true
+    }
+
+    /// Press feedback: squash while pressed, rebound on release.
+    pub fn set_pressed(&mut self, pressed: bool, now: Instant) {
+        let (target, config) = if pressed {
+            (PRESS_SCALE, SpringConfig::snappy())
+        } else {
+            (1.0, SpringConfig::bouncy())
+        };
+        self.press.animate_to(target, config, now, Duration::ZERO);
+    }
+
+    /// Advances every spring. Returns `true` while anything is still moving.
+    pub fn tick(&mut self, dt: f32, now: Instant) -> bool {
+        let mut moving = false;
+        if let Some((content, at)) = self.pending_content
+            && now >= at
+        {
+            self.pending_content = None;
+            self.content = content;
+            if content != Content::None {
+                self.content_scale.set(CONTENT_START_SCALE);
+                self.content_blur.set(CONTENT_START_BLUR);
+                self.content_opacity.animate_to(
+                    1.0,
+                    SpringConfig::new(0.35, 0.0),
+                    now,
+                    Duration::ZERO,
+                );
+                self.content_scale
+                    .animate_to(1.0, SpringConfig::snappy(), now, Duration::ZERO);
+                self.content_blur.animate_to(
+                    0.0,
+                    SpringConfig::new(0.35, 0.0),
+                    now,
+                    Duration::ZERO,
+                );
+            }
+        }
+        for value in [
+            &mut self.width,
+            &mut self.height,
+            &mut self.radius,
+            &mut self.press,
+            &mut self.content_opacity,
+            &mut self.content_scale,
+            &mut self.content_blur,
+        ] {
+            moving |= value.tick(dt, now);
+        }
+        moving || self.pending_content.is_some()
+    }
+
+    pub fn frame(&self) -> Frame {
+        Frame {
+            center_x: CANVAS_WIDTH / 2.0,
+            top: TOP_MARGIN,
+            width: self.width.value().max(1.0),
+            height: self.height.value().max(1.0),
+            radius: self.radius.value().max(0.0),
+            scale: self.press.value(),
+            content: self.content,
+            content_opacity: self.content_opacity.value().clamp(0.0, 1.0),
+            content_scale: self.content_scale.value(),
+            content_blur: self.content_blur.value().max(0.0),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn settle(island: &mut Island, start: Instant) -> Instant {
+        let dt = Duration::from_micros(6944); // 144 Hz
+        let mut now = start;
+        for _ in 0..2000 {
+            now += dt;
+            if !island.tick(dt.as_secs_f32(), now) {
+                return now;
+            }
+        }
+        panic!("island never settled");
+    }
+
+    #[test]
+    fn expands_and_settles_on_target_shape() {
+        let mut island = Island::new();
+        let now = Instant::now();
+        assert!(island.set_state(State::Expanded, now));
+        settle(&mut island, now);
+        let f = island.frame();
+        assert_eq!((f.width, f.height, f.radius), State::Expanded.shape());
+        assert_eq!(f.content, Content::Expanded);
+        assert_eq!(f.content_opacity, 1.0);
+        assert_eq!(f.content_blur, 0.0);
+    }
+
+    #[test]
+    fn collapse_removes_content() {
+        let mut island = Island::new();
+        let now = Instant::now();
+        island.set_state(State::Compact, now);
+        let now = settle(&mut island, now);
+        island.set_state(State::Idle, now);
+        settle(&mut island, now);
+        let f = island.frame();
+        assert_eq!(f.content, Content::None);
+        assert_eq!((f.width, f.height), (126.0, 36.0));
+    }
+
+    #[test]
+    fn same_state_is_a_no_op() {
+        let mut island = Island::new();
+        assert!(!island.set_state(State::Idle, Instant::now()));
+    }
+}
