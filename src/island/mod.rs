@@ -208,6 +208,24 @@ impl Island {
         moving || self.pending_content.is_some()
     }
 
+    /// One line with every spring's value and velocity, for tuning.
+    #[cfg(debug_assertions)]
+    pub fn debug_readout(&self) -> String {
+        [
+            ("w", &self.width),
+            ("h", &self.height),
+            ("r", &self.radius),
+            ("press", &self.press),
+            ("op", &self.content_opacity),
+            ("cs", &self.content_scale),
+            ("blur", &self.content_blur),
+        ]
+        .iter()
+        .map(|(name, a)| format!("{name} {:7.2} {:+8.1}", a.spring.value, a.spring.velocity))
+        .collect::<Vec<_>>()
+        .join(" |")
+    }
+
     pub fn frame(&self) -> Frame {
         Frame {
             center_x: CANVAS_WIDTH / 2.0,
@@ -264,6 +282,20 @@ mod tests {
         let f = island.frame();
         assert_eq!(f.content, Content::None);
         assert_eq!((f.width, f.height), (126.0, 36.0));
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn debug_readout_keeps_a_fixed_width() {
+        // The console line is overwritten in place, so it must not shrink.
+        let mut island = Island::new();
+        let now = Instant::now();
+        let idle = island.debug_readout();
+        island.set_state(State::Expanded, now);
+        island.tick(0.05, now + Duration::from_millis(100));
+        let moving = island.debug_readout();
+        assert_eq!(idle.len(), moving.len(), "{idle}\n{moving}");
+        assert!(moving.contains("press"));
     }
 
     #[test]

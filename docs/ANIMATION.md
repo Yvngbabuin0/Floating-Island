@@ -86,7 +86,9 @@ The first milestone (M1 in the [roadmap](../ROADMAP.md)) is a prototype that
 only animates the pill between states, so we can tune these values by eye
 before building features. Record the final values here.
 
-### Current values (M1 starting point, not tuned yet)
+### Tuned values (M1)
+
+Reviewed by eye on 2026-12-11 and kept as they were.
 
 All values live in `src/island/mod.rs` and `src/anim/mod.rs`.
 
@@ -115,4 +117,7 @@ All values live in `src/island/mod.rs` and `src/anim/mod.rs`.
 | Ctrl+Alt+Q | Quit (also in release builds) |
 
 The console prints every state change and, when an animation settles, how
-long it took and the frame rate it ran at.
+long it took and the frame rate it ran at. While an animation runs, a `[live]`
+line refreshes about 20 times a second with each spring's value and velocity
+(`w`/`h`/`r` shape, `press`, and content `op`acity, `cs` scale and `blur`).
+When the animation settles, that line stays with the final values.
