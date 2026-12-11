@@ -22,22 +22,29 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-    IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer,
-    SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
+    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Result, w};
 
 use crate::island::{Frame, Island, State};
 use crate::render::{Renderer, canvas_pixels};
+use crate::system::{FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, fullscreen_reason};
 
 /// Delay before collapsing once the pointer leaves, so brushing past the
 /// edge doesn't make the island flicker.
 const COLLAPSE_DELAY_MS: u32 = 250;
 const TIMER_COLLAPSE: usize = 1;
+/// Games often switch to fullscreen a moment after they become the
+/// foreground window, so every check is repeated once after this delay.
+const GAMING_RECHECK_MS: u32 = 1000;
+const TIMER_GAMING_RECHECK: usize = 2;
+/// `ABN_FULLSCREENAPP`: a fullscreen app opened or closed.
+const ABN_FULLSCREENAPP: usize = 2;
 /// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
 const WM_MOUSELEAVE: u32 = 0x02A3;
 /// Longest frame step; avoids a jump after the system was busy.
@@ -68,6 +75,9 @@ struct App {
     region: Option<RECT>,
     time_scale: f32,
     stats: FrameStats,
+    /// Hidden because a fullscreen app or game is in front.
+    gaming: bool,
+    _watcher: FullscreenWatcher,
 }
 
 /// Debug readout of one animation, printed when it settles.
@@ -96,6 +106,11 @@ pub fn run() -> Result<()> {
     let renderer = Renderer::new(hwnd, dpi)?;
     place_window(hwnd, dpi);
     register_hotkeys(hwnd);
+    let watcher = FullscreenWatcher::new(hwnd);
+    let gaming = primary_monitor().and_then(|m| fullscreen_reason(hwnd, m));
+    if let Some(reason) = gaming {
+        eprintln!("[gaming] on at startup ({reason})");
+    }
 
     let mut app = App {
         hwnd,
@@ -108,13 +123,17 @@ pub fn run() -> Result<()> {
         region: None,
         time_scale: 1.0,
         stats: FrameStats::default(),
+        gaming: gaming.is_some(),
+        _watcher: watcher,
     };
     app.render();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
 
-    // SAFETY: shows our own window without activating it.
-    unsafe {
-        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    if gaming.is_none() {
+        // SAFETY: shows our own window without activating it.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
     }
     message_loop();
     APP.with(|cell| cell.borrow_mut().take());
@@ -166,7 +185,7 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 impl App {
     fn set_state(&mut self, state: State) {
-        if self.island.set_state(state, Instant::now()) {
+        if !self.gaming && self.island.set_state(state, Instant::now()) {
             #[cfg(debug_assertions)]
             eprintln!("[island] → {state:?}");
             self.start_animating();
@@ -174,6 +193,9 @@ impl App {
     }
 
     fn set_pressed(&mut self, pressed: bool) {
+        if self.gaming {
+            return;
+        }
         self.island.set_pressed(pressed, Instant::now());
         self.start_animating();
     }
@@ -263,6 +285,45 @@ impl App {
         }
     }
 
+    /// Re-checks for a fullscreen app and hides or shows the island.
+    fn check_gaming(&mut self) {
+        let reason = primary_monitor().and_then(|m| fullscreen_reason(self.hwnd, m));
+        if reason.is_some() == self.gaming {
+            return;
+        }
+        self.gaming = reason.is_some();
+        if let Some(reason) = reason {
+            eprintln!("[gaming] on ({reason}): hiding");
+            // Hide at once: any frame drawn over a game can cost it latency.
+            // SAFETY: hides our own window and cancels our own timer.
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+                let _ = KillTimer(Some(self.hwnd), TIMER_COLLAPSE);
+            }
+            self.island = Island::new();
+            self.animating = false;
+            self.last_frame = None;
+            self.tracking_mouse = false;
+            self.region = None;
+            self.render();
+        } else {
+            eprintln!("[gaming] off: showing");
+            // The game may have taken the top of the z-order: claim it back.
+            // SAFETY: shows our own window without activating it.
+            unsafe {
+                let _ = SetWindowPos(
+                    self.hwnd,
+                    Some(HWND_TOPMOST),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        }
+    }
+
     fn on_dpi_changed(&mut self, dpi: u32) {
         self.dpi = dpi.max(96);
         place_window(self.hwnd, self.dpi);
@@ -339,6 +400,21 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             app.set_pressed(false);
             app.set_state(State::Idle);
+        }),
+        WM_APPBAR if wparam.0 != ABN_FULLSCREENAPP => None,
+        WM_APPBAR | WM_GAMING_CHECK => with_app(|app| {
+            app.check_gaming();
+            // SAFETY: one-shot timer on our own window; restarting it is fine.
+            unsafe {
+                SetTimer(Some(hwnd), TIMER_GAMING_RECHECK, GAMING_RECHECK_MS, None);
+            }
+        }),
+        WM_TIMER if wparam.0 == TIMER_GAMING_RECHECK => with_app(|app| {
+            // SAFETY: cancels our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_GAMING_RECHECK);
+            }
+            app.check_gaming();
         }),
         WM_LBUTTONDOWN => with_app(|app| app.set_pressed(true)),
         WM_LBUTTONUP => with_app(|app| {
@@ -423,20 +499,29 @@ fn create_window() -> Result<HWND> {
     }
 }
 
-/// Places the canvas at the top center of the primary monitor.
-fn place_window(hwnd: HWND, dpi: u32) {
-    let (w, h) = canvas_pixels(dpi as f32);
-    // SAFETY: plain monitor queries and a move of our own window.
+/// The primary monitor's rectangle in physical pixels.
+fn primary_monitor() -> Option<RECT> {
+    // SAFETY: plain monitor queries.
     unsafe {
         let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
         let mut info = MONITORINFO {
             cbSize: size_of::<MONITORINFO>() as u32,
             ..Default::default()
         };
-        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
-            return;
-        }
-        let m = info.rcMonitor;
+        GetMonitorInfoW(monitor, &mut info)
+            .as_bool()
+            .then_some(info.rcMonitor)
+    }
+}
+
+/// Places the canvas at the top center of the primary monitor.
+fn place_window(hwnd: HWND, dpi: u32) {
+    let (w, h) = canvas_pixels(dpi as f32);
+    let Some(m) = primary_monitor() else {
+        return;
+    };
+    // SAFETY: moves our own window.
+    unsafe {
         let x = m.left + (m.right - m.left - w as i32) / 2;
         let _ = SetWindowPos(
             hwnd,
