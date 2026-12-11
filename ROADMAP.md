@@ -8,7 +8,7 @@ and merged into `develop`.
 - [x] Choose stack ([ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - [x] Define the animation approach ([ANIMATION.md](docs/ANIMATION.md))
 - [x] Contribution workflow: branches, PR template, issue templates, labels
-- [x] Branch protection on `main` and `develop`
+- [ ] Branch protection on `main` and `develop`, and `develop` as the default branch (repo owner, in GitHub settings)
 - [ ] Cargo project skeleton with the module layout
 - [ ] CI on `windows-latest`: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo build --release`, `cargo test`
 
