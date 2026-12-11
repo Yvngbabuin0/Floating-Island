@@ -33,7 +33,9 @@ use windows::core::{Result, w};
 
 use crate::island::{Frame, Island, State};
 use crate::render::{Renderer, canvas_pixels};
-use crate::system::{FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, fullscreen_reason};
+use crate::system::{
+    FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
+};
 
 /// Delay before collapsing once the pointer leaves, so brushing past the
 /// edge doesn't make the island flicker.
@@ -287,6 +289,12 @@ impl App {
 
     /// Re-checks for a fullscreen app and hides or shows the island.
     fn check_gaming(&mut self) {
+        // A game being restored from the taskbar is still minimized for a
+        // moment; showing the island then would flash it over the game. The
+        // delayed re-check decides once the window has its real size.
+        if foreground_is_minimized() {
+            return;
+        }
         let reason = primary_monitor().and_then(|m| fullscreen_reason(self.hwnd, m));
         if reason.is_some() == self.gaming {
             return;

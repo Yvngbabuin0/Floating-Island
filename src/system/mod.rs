@@ -21,7 +21,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetShellWindow,
-    GetWindowLongW, GetWindowRect, IsZoomed, PostMessageW, WINEVENT_OUTOFCONTEXT,
+    GetWindowLongW, GetWindowRect, IsIconic, IsZoomed, PostMessageW, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WS_CAPTION,
 };
 
@@ -36,6 +36,12 @@ static TARGET: AtomicIsize = AtomicIsize::new(0);
 /// Desktop windows that cover the monitor but are never a fullscreen app
 /// (wallpaper engines draw into `WorkerW`).
 const DESKTOP_CLASSES: [&str; 2] = ["Progman", "WorkerW"];
+
+/// How many pixels a window may fall short of each monitor edge and still
+/// count as fullscreen. Some games size their borderless window one pixel
+/// smaller than the monitor (Geometry Dash uses 1919 x 1080 on 1920 x 1080)
+/// so Windows doesn't treat it as fullscreen.
+const EDGE_TOLERANCE_PX: i32 = 4;
 
 /// Keeps the AppBar registration and the foreground hook alive.
 pub struct FullscreenWatcher {
@@ -114,6 +120,14 @@ unsafe extern "system" fn on_foreground(
     }
 }
 
+/// The foreground window is minimized, usually because it is being restored
+/// and its final size isn't known yet. Callers should keep their current
+/// state and check again later.
+pub fn foreground_is_minimized() -> bool {
+    // SAFETY: read-only query about the foreground window.
+    unsafe { IsIconic(GetForegroundWindow()).as_bool() }
+}
+
 /// Returns why the island should hide, or `None` if nothing is fullscreen on
 /// `monitor` (the island's monitor, in physical pixels).
 pub fn fullscreen_reason(own: HWND, monitor: RECT) -> Option<&'static str> {
@@ -159,8 +173,17 @@ pub fn fullscreen_reason(own: HWND, monitor: RECT) -> Option<&'static str> {
         let maximized_with_frame =
             IsZoomed(window).as_bool() && style & WS_CAPTION.0 == WS_CAPTION.0;
 
-        looks_fullscreen(rect, monitor, maximized_with_frame, cloaked != 0, &class)
-            .then_some("fullscreen window")
+        let result = looks_fullscreen(rect, monitor, maximized_with_frame, cloaked != 0, &class);
+        #[cfg(debug_assertions)]
+        eprintln!(
+            "[gaming] check: {class} ({}, {}, {}, {}) zoomed+frame={maximized_with_frame} cloaked={} → {result}",
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+            cloaked != 0
+        );
+        result.then_some("fullscreen window")
     }
 }
 
@@ -178,10 +201,10 @@ fn looks_fullscreen(
     !cloaked
         && !maximized_with_frame
         && !DESKTOP_CLASSES.contains(&class)
-        && window.left <= monitor.left
-        && window.top <= monitor.top
-        && window.right >= monitor.right
-        && window.bottom >= monitor.bottom
+        && window.left <= monitor.left + EDGE_TOLERANCE_PX
+        && window.top <= monitor.top + EDGE_TOLERANCE_PX
+        && window.right >= monitor.right - EDGE_TOLERANCE_PX
+        && window.bottom >= monitor.bottom - EDGE_TOLERANCE_PX
 }
 
 #[cfg(test)]
@@ -214,6 +237,9 @@ mod tests {
             "UnityWndClass"
         ));
         // Slightly larger than the monitor still counts.
+        // One pixel short of the monitor, like Geometry Dash in borderless mode.
+        let one_short = rect(0, 0, 2559, 1440);
+        assert!(looks_fullscreen(one_short, MONITOR, false, false, "GLFW30"));
         let bigger = rect(-8, -8, 2568, 1448);
         assert!(looks_fullscreen(
             bigger,
@@ -228,6 +254,9 @@ mod tests {
     fn smaller_or_other_monitor_windows_are_not_fullscreen() {
         let maximized = rect(0, 0, 2560, 1392); // taskbar visible
         assert!(!looks_fullscreen(maximized, MONITOR, false, false, "App"));
+        // A borderless window sized to the work area is not fullscreen.
+        let work_area = rect(0, 0, 2560, 1392);
+        assert!(!looks_fullscreen(work_area, MONITOR, false, false, "App"));
         let other_monitor = rect(2560, 0, 5120, 1440);
         assert!(!looks_fullscreen(
             other_monitor,
