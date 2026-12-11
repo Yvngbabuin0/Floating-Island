@@ -24,7 +24,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EVENT_SYSTEM_FOREGROUND, GWL_STYLE, GetClassNameW, GetForegroundWindow, GetShellWindow,
-    GetWindowLongW, GetWindowRect, IsIconic, IsZoomed, PostMessageW, WINEVENT_OUTOFCONTEXT,
+    GetWindowLongW, GetWindowRect, IsIconic, IsZoomed, PostMessageW, SPI_GETCLIENTAREAANIMATION,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_APP, WS_CAPTION,
 };
 
@@ -129,6 +130,22 @@ unsafe extern "system" fn on_foreground(
 pub fn foreground_is_minimized() -> bool {
     // SAFETY: read-only query about the foreground window.
     unsafe { IsIconic(GetForegroundWindow()).as_bool() }
+}
+
+/// Whether the user turned off Windows' animation effects (Settings >
+/// Accessibility > Visual effects). Then the island fades instead of moving.
+pub fn reduced_motion() -> bool {
+    let mut animations = windows::core::BOOL(1);
+    // SAFETY: reads one BOOL setting into a local.
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETCLIENTAREAANIMATION,
+            0,
+            Some((&raw mut animations).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && !animations.as_bool()
 }
 
 /// Returns why the island should hide, or `None` if nothing is fullscreen on

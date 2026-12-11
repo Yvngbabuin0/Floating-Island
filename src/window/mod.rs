@@ -23,11 +23,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
     HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
-    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PostQuitMessage, RegisterClassExW, SPI_SETCLIENTAREAANIMATION, SW_HIDE, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
+    ShowWindow, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_SETTINGCHANGE,
+    WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{Result, w};
 
@@ -38,6 +39,7 @@ use crate::island::{Frame, Island, State};
 use crate::render::{Renderer, canvas_pixels};
 use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
+    reduced_motion,
 };
 
 const TIMER_COLLAPSE: usize = 1;
@@ -63,6 +65,8 @@ const HOTKEY_COMPACT: i32 = 3;
 const HOTKEY_EXPANDED: i32 = 4;
 #[cfg(debug_assertions)]
 const HOTKEY_SLOW_MOTION: i32 = 5;
+#[cfg(debug_assertions)]
+const HOTKEY_REDUCED_MOTION: i32 = 6;
 
 struct App {
     hwnd: HWND,
@@ -83,6 +87,8 @@ struct App {
     _watcher: Option<FullscreenWatcher>,
     tray: tray::Tray,
     config: Config,
+    /// Windows' animation effects are off: the island fades instead of moving.
+    reduced_motion: bool,
 }
 
 /// Debug readout of one animation, printed when it settles.
@@ -112,6 +118,10 @@ pub fn run(config: Config) -> Result<()> {
     place_window(hwnd, dpi, &config.position);
     register_hotkeys(hwnd);
     let tray = tray::Tray::new(hwnd, dpi);
+    let reduced = reduced_motion();
+    if reduced {
+        eprintln!("[motion] reduced (Windows animation effects are off)");
+    }
     let watcher = config
         .features
         .gaming_mode
@@ -126,7 +136,7 @@ pub fn run(config: Config) -> Result<()> {
     let mut app = App {
         hwnd,
         renderer,
-        island: new_island(&config),
+        island: new_island(&config, reduced),
         dpi,
         last_frame: None,
         animating: false,
@@ -138,6 +148,7 @@ pub fn run(config: Config) -> Result<()> {
         _watcher: watcher,
         tray,
         config,
+        reduced_motion: reduced,
     };
     app.render();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -298,6 +309,18 @@ impl App {
         }
     }
 
+    /// Switches between springs and fades when Windows' animation effects
+    /// setting changes (or the debug hotkey flips it).
+    fn set_reduced_motion(&mut self, on: bool) {
+        if on == self.reduced_motion {
+            return;
+        }
+        self.reduced_motion = on;
+        self.island.set_reduced_motion(on);
+        eprintln!("[motion] {}", if on { "reduced" } else { "full" });
+        self.render();
+    }
+
     /// Re-checks for a fullscreen app and hides or shows the island.
     fn check_gaming(&mut self) {
         // A game being restored from the taskbar is still minimized for a
@@ -319,7 +342,7 @@ impl App {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
                 let _ = KillTimer(Some(self.hwnd), TIMER_COLLAPSE);
             }
-            self.island = new_island(&self.config);
+            self.island = new_island(&self.config, self.reduced_motion);
             self.animating = false;
             self.last_frame = None;
             self.tracking_mouse = false;
@@ -375,6 +398,7 @@ impl App {
             HOTKEY_IDLE => self.set_state(State::Idle),
             HOTKEY_COMPACT => self.set_state(State::Compact),
             HOTKEY_EXPANDED => self.set_state(State::Expanded),
+            HOTKEY_REDUCED_MOTION => self.set_reduced_motion(!self.reduced_motion),
             HOTKEY_SLOW_MOTION => {
                 self.time_scale = if self.time_scale < 1.0 { 1.0 } else { 0.2 };
                 eprintln!("[debug] time scale {}", self.time_scale);
@@ -479,6 +503,9 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
             }
         }
+        WM_SETTINGCHANGE if wparam.0 == SPI_SETCLIENTAREAANIMATION.0 as usize => {
+            with_app(|app| app.set_reduced_motion(reduced_motion()))
+        }
         WM_DPICHANGED => with_app(|app| app.on_dpi_changed((wparam.0 & 0xFFFF) as u32)),
         WM_DISPLAYCHANGE => with_app(|app| {
             place_window(app.hwnd, app.dpi, &app.config.position);
@@ -552,11 +579,13 @@ fn primary_monitor() -> Option<RECT> {
 }
 
 /// A fresh island in Idle with the springs chosen in the config.
-fn new_island(config: &Config) -> Island {
-    Island::new(
+fn new_island(config: &Config, reduced_motion: bool) -> Island {
+    let mut island = Island::new(
         config.animation.expand.spring(),
         config.animation.collapse.spring(),
-    )
+    );
+    island.set_reduced_motion(reduced_motion);
+    island
 }
 
 /// Places the canvas at the top center of the primary monitor, moved by the
@@ -594,6 +623,7 @@ fn register_hotkeys(hwnd: HWND) {
         (HOTKEY_COMPACT, '2'),
         (HOTKEY_EXPANDED, '3'),
         (HOTKEY_SLOW_MOTION, 'S'),
+        (HOTKEY_REDUCED_MOTION, 'M'),
     ]);
     for (id, key) in keys {
         // SAFETY: registers a hotkey for our own window.

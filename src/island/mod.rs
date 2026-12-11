@@ -22,6 +22,12 @@ const CONTENT_DELAY_EXPAND: Duration = Duration::from_millis(80);
 const SHAPE_DELAY_COLLAPSE: Duration = Duration::from_millis(40);
 /// Pressed scale.
 const PRESS_SCALE: f32 = 0.97;
+/// With reduced motion, content fades in and out with this instead of
+/// scaling and blurring, and the shape doesn't animate at all.
+const REDUCED_FADE: SpringConfig = SpringConfig {
+    stiffness: 986.96, // SpringConfig::new(0.2, 0.0)
+    damping: 62.83,
+};
 /// Incoming content starts at this scale and blur.
 const CONTENT_START_SCALE: f32 = 0.92;
 const CONTENT_START_BLUR: f32 = 8.0;
@@ -112,6 +118,8 @@ pub struct Island {
     /// Shape springs for growing and shrinking (from the config).
     expand: SpringConfig,
     collapse: SpringConfig,
+    /// Windows' animation effects are off: fade instead of moving.
+    reduced_motion: bool,
 }
 
 impl Default for Island {
@@ -127,6 +135,7 @@ impl Island {
         Self {
             expand,
             collapse,
+            reduced_motion: false,
             state: State::Idle,
             width: Animated::new(w, 0.05),
             height: Animated::new(h, 0.05),
@@ -137,6 +146,21 @@ impl Island {
             content_opacity: Animated::new(0.0, 0.002),
             content_scale: Animated::new(1.0, 0.0005),
             content_blur: Animated::new(0.0, 0.02),
+        }
+    }
+
+    /// Switches between springs and plain fades. Turning it on mid-animation
+    /// jumps every moving property to where it was going.
+    pub fn set_reduced_motion(&mut self, on: bool) {
+        self.reduced_motion = on;
+        if on {
+            let (w, h, r) = self.state.shape();
+            self.width.set(w);
+            self.height.set(h);
+            self.radius.set(r);
+            self.press.set(1.0);
+            self.content_scale.set(1.0);
+            self.content_blur.set(0.0);
         }
     }
 
@@ -153,6 +177,16 @@ impl Island {
         self.state = state;
 
         let (w, h, r) = state.shape();
+        if self.reduced_motion {
+            // The shape changes at once; only opacity animates.
+            self.width.set(w);
+            self.height.set(h);
+            self.radius.set(r);
+            self.content_opacity
+                .animate_to(0.0, REDUCED_FADE, now, Duration::ZERO);
+            self.pending_content = Some((state.content(), now + CONTENT_DELAY_EXPAND));
+            return true;
+        }
         let (config, shape_delay) = if expanding {
             (self.expand, Duration::ZERO)
         } else {
@@ -171,6 +205,9 @@ impl Island {
 
     /// Press feedback: squash while pressed, rebound on release.
     pub fn set_pressed(&mut self, pressed: bool, now: Instant) {
+        if self.reduced_motion {
+            return;
+        }
         let (target, config) = if pressed {
             (PRESS_SCALE, SpringConfig::snappy())
         } else {
@@ -187,7 +224,12 @@ impl Island {
         {
             self.pending_content = None;
             self.content = content;
-            if content != Content::None {
+            if content != Content::None && self.reduced_motion {
+                self.content_scale.set(1.0);
+                self.content_blur.set(0.0);
+                self.content_opacity
+                    .animate_to(1.0, REDUCED_FADE, now, Duration::ZERO);
+            } else if content != Content::None {
                 self.content_scale.set(CONTENT_START_SCALE);
                 self.content_blur.set(CONTENT_START_BLUR);
                 self.content_opacity.animate_to(
@@ -333,6 +375,54 @@ mod tests {
             SpringConfig::smooth(),
         ));
         assert!(bouncy > snappy, "bouncy {bouncy} vs snappy {snappy}");
+    }
+
+    #[test]
+    fn reduced_motion_snaps_the_shape_and_fades_the_content() {
+        let mut island = Island::default();
+        island.set_reduced_motion(true);
+        let start = Instant::now();
+        island.set_state(State::Expanded, start);
+        // The shape is already there before the first frame.
+        let f = island.frame();
+        assert_eq!((f.width, f.height, f.radius), State::Expanded.shape());
+
+        // No squash on press.
+        island.set_pressed(true, start);
+        assert_eq!(island.frame().scale, 1.0);
+
+        // Content only fades: never scaled or blurred on the way in.
+        let dt = Duration::from_micros(6944);
+        let mut now = start;
+        for _ in 0..400 {
+            now += dt;
+            island.tick(dt.as_secs_f32(), now);
+            let f = island.frame();
+            assert_eq!(f.content_scale, 1.0);
+            assert_eq!(f.content_blur, 0.0);
+            assert_eq!(f.width, 400.0);
+        }
+        let f = island.frame();
+        assert_eq!(f.content, Content::Expanded);
+        assert_eq!(f.content_opacity, 1.0);
+    }
+
+    #[test]
+    fn turning_reduced_motion_on_mid_animation_finishes_the_shape() {
+        let mut island = Island::default();
+        let now = Instant::now();
+        island.set_state(State::Expanded, now);
+        island.tick(0.05, now + Duration::from_millis(50));
+        assert!(island.frame().width < 400.0);
+        island.set_reduced_motion(true);
+        assert_eq!(island.frame().width, 400.0);
+    }
+
+    #[test]
+    fn reduced_fade_matches_its_preset() {
+        let preset = SpringConfig::new(0.2, 0.0);
+        assert!((REDUCED_FADE.stiffness - preset.stiffness).abs() < 0.01);
+        assert!((REDUCED_FADE.damping - preset.damping).abs() < 0.01);
     }
 
     #[test]

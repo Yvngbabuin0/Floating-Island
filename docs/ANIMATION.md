@@ -77,8 +77,11 @@ the GPU with Direct2D effects:
   (Windows 11). That runs at the monitor's real refresh rate (60, 120, 144,
   240 Hz) without tearing or drift.
 - The frame loop exists **only while a spring is moving**.
-- If Windows animation effects are turned off (`SPI_GETCLIENTAREAANIMATION`),
-  we replace springs with short opacity fades.
+- If Windows animation effects are turned off (`SPI_GETCLIENTAREAANIMATION`,
+  Settings > Accessibility > Visual effects), we replace springs with short
+  opacity fades: the shape takes its new size at once, content fades in and
+  out over about 0.2 s with no scale or blur, and there is no press squash.
+  The island follows the setting live through `WM_SETTINGCHANGE`.
 
 ## Tuning
 
@@ -114,6 +117,7 @@ All values live in `src/island/mod.rs` and `src/anim/mod.rs`.
 |---|---|
 | Ctrl+Alt+1 / 2 / 3 | Force Idle / Compact / Expanded |
 | Ctrl+Alt+S | Toggle slow motion (0.2×) |
+| Ctrl+Alt+M | Toggle reduced motion (as if Windows animation effects were off) |
 | Ctrl+Alt+Q | Quit (also in release builds) |
 
 The console prints every state change and, when an animation settles, how
