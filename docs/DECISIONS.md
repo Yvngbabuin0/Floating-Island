@@ -52,6 +52,30 @@ DirectComposition keyframe animations can't be interrupted while keeping their
 velocity, so we write our own spring engine with SwiftUI-style presets. See
 [ANIMATION.md](ANIMATION.md).
 
+## 2026-12-11 — Gaming mode: event-driven detection, instant hide
+
+No polling. Two triggers re-check whether something is fullscreen: the shell's
+`ABN_FULLSCREENAPP` notification (we register an AppBar that reserves no
+space) and a WinEvent hook on foreground changes. Each check repeats once
+after 1 s, because many games go fullscreen a moment after they come to the
+front.
+
+The island hides when `SHQueryUserNotificationState` reports Direct3D
+fullscreen or presentation mode, or when the foreground window covers the
+primary monitor, allowing 4 px of slack per edge: Geometry Dash's borderless
+window is 1919 x 1080 on a 1920 x 1080 monitor. Maximized windows with a title bar, the desktop (`Progman`,
+`WorkerW`) and cloaked windows don't count, so a taskbar set to auto-hide
+doesn't hide the island for every maximized window.
+
+While the foreground window is still minimized (a game being restored from
+the taskbar reports a -32000 position for a moment), the island keeps its
+current state and waits for the delayed re-check, so it doesn't flash over
+the game.
+
+It hides at once, with no fade-out: any frame drawn over a game can add
+latency. It comes back in Idle. Debug builds log every check with the
+foreground window's class and frame.
+
 ## Pending
 
 - Versioning scheme and release process.
