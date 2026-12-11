@@ -38,7 +38,7 @@ Only the pill and its motion. No real data.
 - [x] TOML config (position offset, presets, feature toggles)
 - [x] Start with Windows (optional)
 - [x] Reduced motion support
-- [ ] Monitor changes: resolution, DPI and primary monitor changes
+- [x] Monitor changes: resolution, DPI and primary monitor changes
 
 **Exit:** runs all day without noticeable CPU use; never visible over a fullscreen game.
 
