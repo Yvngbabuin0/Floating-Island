@@ -1,4 +1,5 @@
-//! Notification area (tray) icon with a menu: Open config and Quit.
+//! Notification area (tray) icon with a menu: Open config, Start with
+//! Windows and Quit.
 //!
 //! The icon is drawn at runtime (a dark pill with a light outline, readable
 //! on light and dark taskbars), so there is no image file to ship. If
@@ -19,13 +20,14 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    HICON, ICONINFO, MF_SEPARATOR, MF_STRING, PostMessageW, RegisterWindowMessageW, SM_CXSMICON,
-    SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
-    WM_CONTEXTMENU, WM_NULL,
+    HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW,
+    RegisterWindowMessageW, SM_CXSMICON, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_NULL,
 };
 use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::config;
+use crate::system::startup;
 
 /// Mouse and keyboard events on the tray icon; the event is in `lparam`.
 pub const WM_TRAY: u32 = WM_APP + 3;
@@ -34,6 +36,7 @@ const TOOLTIP: &str = "Floating Island";
 
 const CMD_OPEN_CONFIG: usize = 1;
 const CMD_QUIT: usize = 2;
+const CMD_START_WITH_WINDOWS: usize = 3;
 
 /// The `TaskbarCreated` message id, registered at startup.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -42,6 +45,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
     OpenConfig,
+    ToggleStartWithWindows,
     Quit,
 }
 
@@ -140,6 +144,17 @@ pub fn show_menu(hwnd: HWND) -> Option<Command> {
     unsafe {
         let menu = CreatePopupMenu().ok()?;
         let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, w!("Open config"));
+        let startup = if startup::is_enabled() {
+            MF_CHECKED
+        } else {
+            MF_UNCHECKED
+        };
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING | startup,
+            CMD_START_WITH_WINDOWS,
+            w!("Start with Windows"),
+        );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, CMD_QUIT, w!("Quit"));
 
@@ -162,9 +177,22 @@ pub fn show_menu(hwnd: HWND) -> Option<Command> {
 
         match picked {
             CMD_OPEN_CONFIG => Some(Command::OpenConfig),
+            CMD_START_WITH_WINDOWS => Some(Command::ToggleStartWithWindows),
             CMD_QUIT => Some(Command::Quit),
             _ => None,
         }
+    }
+}
+
+/// Flips starting with Windows and logs the result.
+pub fn toggle_start_with_windows() {
+    let on = !startup::is_enabled();
+    match startup::set_enabled(on) {
+        Ok(()) => eprintln!(
+            "[startup] start with Windows: {}",
+            if on { "on" } else { "off" }
+        ),
+        Err(error) => eprintln!("[startup] could not change it: {error}"),
     }
 }
 

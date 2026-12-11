@@ -1,4 +1,5 @@
-//! OS integration: fullscreen and gaming-mode detection.
+//! OS integration: fullscreen and gaming-mode detection, and starting with
+//! Windows ([`startup`]).
 //!
 //! Detection is event driven, with no polling:
 //! - The shell sends `ABN_FULLSCREENAPP` to every registered AppBar when a
@@ -7,6 +8,8 @@
 //!
 //! Both post [`WM_GAMING_CHECK`] to the island window, which then calls
 //! [`fullscreen_reason`].
+
+pub mod startup;
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
