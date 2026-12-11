@@ -1,0 +1,87 @@
+# Animation
+
+The goal is motion that feels like Apple's Dynamic Island. Six things create
+that feel.
+
+## 1. Springs, not timed curves
+
+We don't use fixed-duration easing curves. Every animated property is driven by
+a damped spring, configured with the same parameters as SwiftUI:
+
+| Preset | `duration` | `bounce` | Use |
+|---|---|---|---|
+| `smooth` | 0.5 s | 0 | Collapsing, subtle changes |
+| `snappy` | 0.4 s | 0.15 | Expanding on hover or click |
+| `bouncy` | 0.5 s | 0.3 | A new activity appears (music, timer) |
+
+Conversion to physics, with mass = 1:
+
+```
+stiffness = (2π / duration)²
+damping   = 4π · (1 − bounce) / duration
+```
+
+### Why our own engine
+
+DirectComposition's built-in animations are keyframe based. They can't be
+interrupted while keeping their velocity. That property is the core of Apple's
+fluidity: if the pointer leaves mid-expansion, the shape reverses with its
+current momentum instead of jumping. Our engine keeps position and velocity
+per property, and a new target only changes where the spring pulls.
+
+### Integration
+
+- Fixed-step semi-implicit Euler (or an analytic solution for the
+  damped-oscillator case), sub-stepped to stay stable at any refresh rate.
+- A spring is *settled* when both `|velocity|` and `|target − position|` are
+  below an epsilon. When every spring settles, the frame loop stops.
+
+## 2. One spring per property, staggered
+
+- **Shape first:** width, height and corner radius.
+- **Content follows 60–90 ms later:** opacity 0 → 1, scale 0.92 → 1 and a
+  blur of about 8 px that clears to 0.
+- **Collapse is the reverse:** content fades out quickly, then the shape shrinks.
+
+The short blur on incoming content is a big part of the "Apple" look.
+
+## 3. Continuous corners (squircle)
+
+Apple's corners are not circular arcs. Their curvature changes continuously,
+close to a superellipse. We build them as an `ID2D1PathGeometry` from cubic
+Béziers (the same approach as Figma's "corner smoothing"). In pill mode the
+radius is half the height.
+
+## 4. The "gooey" split
+
+When two activities run at once, the island splits into two bubbles that
+stretch apart like liquid. This is the classic *metaballs* technique, done on
+the GPU with Direct2D effects:
+
+1. Draw both shapes.
+2. Apply `GaussianBlur`.
+3. Apply `ColorMatrix` with an alpha threshold to get sharp edges back.
+
+## 5. Micro-interactions
+
+| Interaction | Effect |
+|---|---|
+| Hover | Scale 1.00 → 1.03 (`snappy`) |
+| Press | Squash to 0.97, then rebound |
+| Expand | Soft, low-opacity shadow that grows with the shape |
+| Color | Pure black pill, like the iPhone. Acrylic may come later as an option. |
+
+## 6. Frame pacing
+
+- During animation, frames are paced by `DCompositionWaitForCompositorClock`
+  (Windows 11). That runs at the monitor's real refresh rate (60, 120, 144,
+  240 Hz) without tearing or drift.
+- The frame loop exists **only while a spring is moving**.
+- If Windows animation effects are turned off (`SPI_GETCLIENTAREAANIMATION`),
+  we replace springs with short opacity fades.
+
+## Tuning
+
+The first milestone (M1 in the [roadmap](../ROADMAP.md)) is a prototype that
+only animates the pill between states, so we can tune these values by eye
+before building features. Record the final values here.
