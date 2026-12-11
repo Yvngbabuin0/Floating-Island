@@ -66,8 +66,9 @@ perf(render): skip redraw when no spring is moving
 
 ### AI-assisted commits
 
-Commits made by the AI assistant (Claude) carry **no** `Co-Authored-By` or
-other attribution trailers.
+Commits made by the AI assistant (Claude) are authored under the repository
+owner's identity, and carry **no** `Co-Authored-By` or other attribution
+trailers. Claude must not appear as an author or contributor.
 
 ## Pull requests
 

@@ -9,7 +9,7 @@ new entry, not by editing an old one.
 - All work happens on short-lived branches from `develop` and merges back through a PR.
 - `develop` merges into `main` through a PR when releasing.
 - Both branches are protected: PR required, no force-push, no deletion.
-- Commits by the AI assistant (Claude) carry no co-author trailers.
+- Commits by the AI assistant (Claude) are authored as the repo owner, with no co-author trailers. Claude never appears as a contributor.
 - Everything in English: docs, commits (Conventional Commits) and PRs.
 
 ## 2026-12-11 — Product scope for v1
