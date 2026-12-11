@@ -1,1 +1,445 @@
-//! Topmost, non-activating Win32 window and DirectComposition setup.
+//! Topmost, non-activating Win32 window and the frame scheduler.
+//!
+//! The message loop blocks in `GetMessageW` while nothing moves (0% CPU).
+//! While a spring is moving it switches to a frame loop paced by
+//! `DCompositionWaitForCompositorClock`, and goes back to blocking as soon as
+//! every spring settles.
+
+use std::cell::RefCell;
+use std::time::Instant;
+
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorClock;
+use windows::Win32::Graphics::Gdi::{
+    CreateRoundRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
+    SetWindowRgn,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, TME_LEAVE,
+    TRACKMOUSEEVENT, TrackMouseEvent,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
+    IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
+    PostQuitMessage, RegisterClassExW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetTimer,
+    SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
+    WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_QUIT, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
+};
+use windows::core::{Result, w};
+
+use crate::island::{Frame, Island, State};
+use crate::render::{Renderer, canvas_pixels};
+
+/// Delay before collapsing once the pointer leaves, so brushing past the
+/// edge doesn't make the island flicker.
+const COLLAPSE_DELAY_MS: u32 = 250;
+const TIMER_COLLAPSE: usize = 1;
+/// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
+const WM_MOUSELEAVE: u32 = 0x02A3;
+/// Longest frame step; avoids a jump after the system was busy.
+const MAX_DT: f32 = 1.0 / 30.0;
+/// Upper bound for one compositor-clock wait, in milliseconds.
+const FRAME_WAIT_TIMEOUT_MS: u32 = 100;
+
+const HOTKEY_QUIT: i32 = 1;
+#[cfg(debug_assertions)]
+const HOTKEY_IDLE: i32 = 2;
+#[cfg(debug_assertions)]
+const HOTKEY_COMPACT: i32 = 3;
+#[cfg(debug_assertions)]
+const HOTKEY_EXPANDED: i32 = 4;
+#[cfg(debug_assertions)]
+const HOTKEY_SLOW_MOTION: i32 = 5;
+
+struct App {
+    hwnd: HWND,
+    renderer: Renderer,
+    island: Island,
+    dpi: u32,
+    /// Time of the previous frame while animating; `None` while idle.
+    last_frame: Option<Instant>,
+    animating: bool,
+    tracking_mouse: bool,
+    /// Last hit-test region set on the window, in pixels.
+    region: Option<RECT>,
+    time_scale: f32,
+    stats: FrameStats,
+}
+
+/// Debug readout of one animation, printed when it settles.
+#[derive(Default)]
+#[cfg_attr(not(debug_assertions), allow(dead_code))]
+struct FrameStats {
+    started: Option<Instant>,
+    frames: u32,
+}
+
+thread_local! {
+    static APP: RefCell<Option<App>> = const { RefCell::new(None) };
+}
+
+/// Creates the window and runs the message loop until the app quits.
+pub fn run() -> Result<()> {
+    let hwnd = create_window()?;
+    // SAFETY: `hwnd` is the window we just created on this thread.
+    let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
+    let renderer = Renderer::new(hwnd, dpi)?;
+    place_window(hwnd, dpi);
+    register_hotkeys(hwnd);
+
+    let mut app = App {
+        hwnd,
+        renderer,
+        island: Island::new(),
+        dpi,
+        last_frame: None,
+        animating: false,
+        tracking_mouse: false,
+        region: None,
+        time_scale: 1.0,
+        stats: FrameStats::default(),
+    };
+    app.render();
+    APP.with(|cell| *cell.borrow_mut() = Some(app));
+
+    // SAFETY: shows our own window without activating it.
+    unsafe {
+        let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+    message_loop();
+    APP.with(|cell| cell.borrow_mut().take());
+    Ok(())
+}
+
+fn message_loop() {
+    let mut msg = MSG::default();
+    loop {
+        let animating = with_app(|app| app.animating).unwrap_or(false);
+        if animating {
+            // SAFETY: standard non-blocking message pump on this thread.
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message == WM_QUIT {
+                        return;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            }
+            with_app(App::frame);
+            if with_app(|app| app.animating).unwrap_or(false) {
+                // SAFETY: no handles; returns at the next compositor frame.
+                unsafe {
+                    DCompositionWaitForCompositorClock(None, FRAME_WAIT_TIMEOUT_MS);
+                }
+            }
+        } else {
+            // SAFETY: blocking message pump; 0% CPU until a message arrives.
+            unsafe {
+                if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    return;
+                }
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+/// Runs `f` on the app unless it is already borrowed (re-entrant message).
+fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
+    APP.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut app) => app.as_mut().map(f),
+        Err(_) => None,
+    })
+}
+
+impl App {
+    fn set_state(&mut self, state: State) {
+        if self.island.set_state(state, Instant::now()) {
+            #[cfg(debug_assertions)]
+            eprintln!("[island] → {state:?}");
+            self.start_animating();
+        }
+    }
+
+    fn set_pressed(&mut self, pressed: bool) {
+        self.island.set_pressed(pressed, Instant::now());
+        self.start_animating();
+    }
+
+    fn start_animating(&mut self) {
+        if !self.animating {
+            self.animating = true;
+            self.last_frame = Some(Instant::now());
+            self.stats = FrameStats {
+                started: Some(Instant::now()),
+                frames: 0,
+            };
+        }
+    }
+
+    fn frame(&mut self) {
+        let now = Instant::now();
+        let dt = self
+            .last_frame
+            .map_or(0.0, |last| (now - last).as_secs_f32())
+            .min(MAX_DT);
+        self.last_frame = Some(now);
+        self.animating = self.island.tick(dt * self.time_scale, now);
+        self.stats.frames += 1;
+        self.render();
+        if !self.animating {
+            self.last_frame = None;
+            #[cfg(debug_assertions)]
+            if let Some(started) = self.stats.started.take() {
+                let ms = started.elapsed().as_secs_f32() * 1000.0;
+                let fps = self.stats.frames as f32 / (ms / 1000.0).max(f32::EPSILON);
+                eprintln!(
+                    "[anim] settled in {ms:.0} ms, {} frames ({fps:.0} fps)",
+                    self.stats.frames
+                );
+            }
+        }
+    }
+
+    fn render(&mut self) {
+        let frame = self.island.frame();
+        if let Err(error) = self.renderer.draw(&frame) {
+            // The GPU device was lost or reset: rebuild everything once.
+            eprintln!("[render] {error}; recreating renderer");
+            match Renderer::new(self.hwnd, self.dpi) {
+                Ok(renderer) => {
+                    self.renderer = renderer;
+                    let _ = self.renderer.draw(&frame);
+                }
+                Err(error) => eprintln!("[render] recreate failed: {error}"),
+            }
+        }
+        self.update_region(&frame);
+    }
+
+    /// Limits hit testing (and clipping) to the island's current bounds, so
+    /// clicks on the rest of the canvas reach the windows below.
+    fn update_region(&mut self, frame: &Frame) {
+        let scale = self.dpi as f32 / 96.0;
+        let (l, t, r, b) = frame.bounds();
+        let rect = RECT {
+            left: (l * scale).floor() as i32,
+            top: (t * scale).floor() as i32,
+            right: (r * scale).ceil() as i32,
+            bottom: (b * scale).ceil() as i32,
+        };
+        if self.region == Some(rect) {
+            return;
+        }
+        self.region = Some(rect);
+        let corner = (frame.radius * frame.scale * scale * 2.0).round() as i32;
+        // SAFETY: the system takes ownership of the region on success.
+        unsafe {
+            let region = CreateRoundRectRgn(
+                rect.left,
+                rect.top,
+                rect.right + 1,
+                rect.bottom + 1,
+                corner,
+                corner,
+            );
+            SetWindowRgn(self.hwnd, Some(region), false);
+        }
+    }
+
+    fn on_dpi_changed(&mut self, dpi: u32) {
+        self.dpi = dpi.max(96);
+        place_window(self.hwnd, self.dpi);
+        if let Err(error) = self.renderer.set_dpi(self.dpi) {
+            eprintln!("[render] DPI change failed: {error}");
+        }
+        self.region = None;
+        self.render();
+    }
+
+    #[cfg(debug_assertions)]
+    fn on_debug_hotkey(&mut self, id: i32) {
+        match id {
+            HOTKEY_IDLE => self.set_state(State::Idle),
+            HOTKEY_COMPACT => self.set_state(State::Compact),
+            HOTKEY_EXPANDED => self.set_state(State::Expanded),
+            HOTKEY_SLOW_MOTION => {
+                self.time_scale = if self.time_scale < 1.0 { 1.0 } else { 0.2 };
+                eprintln!("[debug] time scale {}", self.time_scale);
+            }
+            _ => {}
+        }
+    }
+}
+
+extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    let handled = match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_MOUSEMOVE => with_app(|app| {
+            if !app.tracking_mouse {
+                let mut track = TRACKMOUSEEVENT {
+                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                    dwFlags: TME_LEAVE,
+                    hwndTrack: hwnd,
+                    dwHoverTime: 0,
+                };
+                // SAFETY: `track` is a valid, initialized struct for our window.
+                app.tracking_mouse = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+            }
+            // SAFETY: cancels our own timer; harmless if it isn't set.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
+            }
+            if app.island.state() == State::Idle {
+                app.set_state(State::Compact);
+            }
+        }),
+        WM_MOUSELEAVE => with_app(|app| {
+            app.tracking_mouse = false;
+            // SAFETY: one-shot timer on our own window.
+            unsafe {
+                SetTimer(Some(hwnd), TIMER_COLLAPSE, COLLAPSE_DELAY_MS, None);
+            }
+        }),
+        WM_TIMER if wparam.0 == TIMER_COLLAPSE => with_app(|app| {
+            // SAFETY: cancels our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
+            }
+            app.set_pressed(false);
+            app.set_state(State::Idle);
+        }),
+        WM_LBUTTONDOWN => with_app(|app| app.set_pressed(true)),
+        WM_LBUTTONUP => with_app(|app| {
+            app.set_pressed(false);
+            let next = if app.island.state() == State::Expanded {
+                State::Compact
+            } else {
+                State::Expanded
+            };
+            app.set_state(next);
+        }),
+        WM_HOTKEY => {
+            let id = wparam.0 as i32;
+            if id == HOTKEY_QUIT {
+                // SAFETY: ends the message loop on this thread.
+                unsafe { PostQuitMessage(0) };
+                Some(())
+            } else {
+                #[cfg(debug_assertions)]
+                {
+                    with_app(|app| app.on_debug_hotkey(id))
+                }
+                #[cfg(not(debug_assertions))]
+                {
+                    None
+                }
+            }
+        }
+        WM_DPICHANGED => with_app(|app| app.on_dpi_changed((wparam.0 & 0xFFFF) as u32)),
+        WM_DISPLAYCHANGE => with_app(|app| {
+            place_window(app.hwnd, app.dpi);
+            app.region = None;
+            app.render();
+        }),
+        WM_DESTROY => {
+            // SAFETY: ends the message loop on this thread.
+            unsafe { PostQuitMessage(0) };
+            Some(())
+        }
+        _ => None,
+    };
+    if handled.is_some() {
+        LRESULT(0)
+    } else {
+        // SAFETY: default handling with the arguments we were given.
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+}
+
+fn create_window() -> Result<HWND> {
+    // SAFETY: registers a class whose window procedure lives for the whole
+    // program, then creates a window of that class on this thread.
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        let class_name = w!("FloatingIsland");
+        let class = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_HREDRAW | CS_VREDRAW,
+            lpfnWndProc: Some(wndproc),
+            hInstance: instance.into(),
+            hCursor: LoadCursorW(None, IDC_ARROW)?,
+            lpszClassName: class_name,
+            ..Default::default()
+        };
+        if RegisterClassExW(&class) == 0 {
+            return Err(windows::core::Error::from_thread());
+        }
+        CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP,
+            class_name,
+            w!("Floating Island"),
+            WS_POPUP,
+            0,
+            0,
+            1,
+            1,
+            None,
+            None,
+            Some(instance.into()),
+            None,
+        )
+    }
+}
+
+/// Places the canvas at the top center of the primary monitor.
+fn place_window(hwnd: HWND, dpi: u32) {
+    let (w, h) = canvas_pixels(dpi as f32);
+    // SAFETY: plain monitor queries and a move of our own window.
+    unsafe {
+        let monitor = MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY);
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut info).as_bool() {
+            return;
+        }
+        let m = info.rcMonitor;
+        let x = m.left + (m.right - m.left - w as i32) / 2;
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            x,
+            m.top,
+            w as i32,
+            h as i32,
+            SWP_NOACTIVATE | SWP_NOZORDER,
+        );
+    }
+}
+
+fn register_hotkeys(hwnd: HWND) {
+    let mods: HOT_KEY_MODIFIERS = MOD_CONTROL | MOD_ALT | MOD_NOREPEAT;
+    #[allow(unused_mut)]
+    let mut keys = vec![(HOTKEY_QUIT, 'Q')];
+    #[cfg(debug_assertions)]
+    keys.extend([
+        (HOTKEY_IDLE, '1'),
+        (HOTKEY_COMPACT, '2'),
+        (HOTKEY_EXPANDED, '3'),
+        (HOTKEY_SLOW_MOTION, 'S'),
+    ]);
+    for (id, key) in keys {
+        // SAFETY: registers a hotkey for our own window.
+        if unsafe { RegisterHotKey(Some(hwnd), id, mods, key as u32) }.is_err() {
+            eprintln!("[hotkey] Ctrl+Alt+{key} is taken by another app");
+        }
+    }
+}

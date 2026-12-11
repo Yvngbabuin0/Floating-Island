@@ -16,6 +16,14 @@ mod system;
 mod widgets;
 mod window;
 
-fn main() {
-    // M1: create the window, set up DirectComposition and run the message loop.
+use windows::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
+};
+
+fn main() -> windows::core::Result<()> {
+    // SAFETY: called once at startup, before any window exists.
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)?;
+    }
+    window::run()
 }

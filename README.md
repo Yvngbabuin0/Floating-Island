@@ -6,7 +6,7 @@ It sits at the top center of the screen, expands on hover and click with fluid
 spring animations, and gets out of the way when you play: it hides
 automatically in fullscreen games so it never costs you frames.
 
-> **Status:** planning. No code yet. See the [roadmap](ROADMAP.md).
+> **Status:** M1, animation prototype. See the [roadmap](ROADMAP.md).
 
 ## Goals
 
@@ -41,3 +41,13 @@ automatically in fullscreen games so it never costs you frames.
 
 - Windows 11 (build 22000 or later)
 - Rust stable, MSVC toolchain (`x86_64-pc-windows-msvc`)
+
+## Running
+
+```bash
+cargo run
+```
+
+Debug builds open a console with logs and enable the debug hotkeys described
+in [docs/ANIMATION.md](docs/ANIMATION.md#debug-controls-debug-builds).
+Quit with **Ctrl+Alt+Q** (there is no tray icon until M2).
