@@ -8,7 +8,7 @@ new entry, not by editing an old one.
 - Two long-lived branches: `main` (releases) and `develop` (integration).
 - All work happens on short-lived branches from `develop` and merges back through a PR.
 - `develop` merges into `main` through a PR when releasing.
-- Both branches are protected: PR required, no force-push, no deletion.
+- Both branches are protected: PR required, the `Build and lint` CI check must pass and the branch must be up to date, no force-push, no deletion. No approvals are required (a solo owner can't approve their own PRs).
 - Commits by the AI assistant (Claude) are authored as the repo owner, with no co-author trailers. Claude never appears as a contributor.
 - Everything in English: docs, commits (Conventional Commits) and PRs.
 

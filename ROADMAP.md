@@ -3,14 +3,14 @@
 Each milestone has exit criteria. A milestone is done when all of them are met
 and merged into `develop`.
 
-## M0 — Project setup
+## M0 — Project setup ✅
 
 - [x] Choose stack ([ARCHITECTURE.md](docs/ARCHITECTURE.md))
 - [x] Define the animation approach ([ANIMATION.md](docs/ANIMATION.md))
 - [x] Contribution workflow: branches, PR template, issue templates, labels
-- [ ] Branch protection on `main` and `develop`, and `develop` as the default branch (repo owner, in GitHub settings)
-- [ ] Cargo project skeleton with the module layout
-- [ ] CI on `windows-latest`: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo build --release`, `cargo test`
+- [x] Branch protection on `main` and `develop` (PR + passing CI required), `develop` as the default branch
+- [x] Cargo project skeleton with the module layout
+- [x] CI on `windows-latest`: `cargo fmt --check`, `cargo clippy -D warnings`, `cargo build --release`, `cargo test`
 
 **Exit:** an empty app builds in CI on every PR.
 
