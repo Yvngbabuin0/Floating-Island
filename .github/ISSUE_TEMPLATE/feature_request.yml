@@ -1,0 +1,28 @@
+name: Feature request
+description: Suggest a new feature or an improvement
+title: "feat: "
+labels: ["type: feat"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or goal
+      description: What you want to do, and why it matters.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How it should look and behave. Mockups are welcome.
+    validations:
+      required: true
+  - type: textarea
+    id: performance
+    attributes:
+      label: Performance impact
+      description: Does this need polling, a render loop or new background work? See the performance rules in docs/ARCHITECTURE.md.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
