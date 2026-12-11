@@ -1,0 +1,23 @@
+[package]
+name = "floating-island"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+description = "Prototipo de la animación de expansión de la isla flotante"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "island-prototype"
+path = "src/bin/island_prototype.rs"
+
+[dependencies]
+softbuffer = "0.4.8"
+tiny-skia = "0.12.0"
+winit = "0.30.13"
+
+[profile.dev]
+# La animación se ve a trompicones sin optimizar el rasterizado.
+opt-level = 1
