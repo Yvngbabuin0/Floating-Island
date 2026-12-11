@@ -31,15 +31,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Result, w};
 
+use crate::config::{Config, Position};
 use crate::island::{Frame, Island, State};
 use crate::render::{Renderer, canvas_pixels};
 use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
 };
 
-/// Delay before collapsing once the pointer leaves, so brushing past the
-/// edge doesn't make the island flicker.
-const COLLAPSE_DELAY_MS: u32 = 250;
 const TIMER_COLLAPSE: usize = 1;
 /// Games often switch to fullscreen a moment after they become the
 /// foreground window, so every check is repeated once after this delay.
@@ -79,7 +77,9 @@ struct App {
     stats: FrameStats,
     /// Hidden because a fullscreen app or game is in front.
     gaming: bool,
-    _watcher: FullscreenWatcher,
+    /// `None` when gaming mode is turned off in the config.
+    _watcher: Option<FullscreenWatcher>,
+    config: Config,
 }
 
 /// Debug readout of one animation, printed when it settles.
@@ -101,15 +101,20 @@ thread_local! {
 }
 
 /// Creates the window and runs the message loop until the app quits.
-pub fn run() -> Result<()> {
+pub fn run(config: Config) -> Result<()> {
     let hwnd = create_window()?;
     // SAFETY: `hwnd` is the window we just created on this thread.
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let renderer = Renderer::new(hwnd, dpi)?;
-    place_window(hwnd, dpi);
+    place_window(hwnd, dpi, &config.position);
     register_hotkeys(hwnd);
-    let watcher = FullscreenWatcher::new(hwnd);
-    let gaming = primary_monitor().and_then(|m| fullscreen_reason(hwnd, m));
+    let watcher = config
+        .features
+        .gaming_mode
+        .then(|| FullscreenWatcher::new(hwnd));
+    let gaming = watcher
+        .as_ref()
+        .and_then(|_| primary_monitor().and_then(|m| fullscreen_reason(hwnd, m)));
     if let Some(reason) = gaming {
         eprintln!("[gaming] on at startup ({reason})");
     }
@@ -117,7 +122,7 @@ pub fn run() -> Result<()> {
     let mut app = App {
         hwnd,
         renderer,
-        island: Island::new(),
+        island: new_island(&config),
         dpi,
         last_frame: None,
         animating: false,
@@ -127,6 +132,7 @@ pub fn run() -> Result<()> {
         stats: FrameStats::default(),
         gaming: gaming.is_some(),
         _watcher: watcher,
+        config,
     };
     app.render();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
@@ -308,7 +314,7 @@ impl App {
                 let _ = ShowWindow(self.hwnd, SW_HIDE);
                 let _ = KillTimer(Some(self.hwnd), TIMER_COLLAPSE);
             }
-            self.island = Island::new();
+            self.island = new_island(&self.config);
             self.animating = false;
             self.last_frame = None;
             self.tracking_mouse = false;
@@ -334,7 +340,7 @@ impl App {
 
     fn on_dpi_changed(&mut self, dpi: u32) {
         self.dpi = dpi.max(96);
-        place_window(self.hwnd, self.dpi);
+        place_window(self.hwnd, self.dpi, &self.config.position);
         if let Err(error) = self.renderer.set_dpi(self.dpi) {
             eprintln!("[render] DPI change failed: {error}");
         }
@@ -398,7 +404,12 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             app.tracking_mouse = false;
             // SAFETY: one-shot timer on our own window.
             unsafe {
-                SetTimer(Some(hwnd), TIMER_COLLAPSE, COLLAPSE_DELAY_MS, None);
+                SetTimer(
+                    Some(hwnd),
+                    TIMER_COLLAPSE,
+                    app.config.behavior.collapse_delay_ms,
+                    None,
+                );
             }
         }),
         WM_TIMER if wparam.0 == TIMER_COLLAPSE => with_app(|app| {
@@ -453,7 +464,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         WM_DPICHANGED => with_app(|app| app.on_dpi_changed((wparam.0 & 0xFFFF) as u32)),
         WM_DISPLAYCHANGE => with_app(|app| {
-            place_window(app.hwnd, app.dpi);
+            place_window(app.hwnd, app.dpi, &app.config.position);
             app.region = None;
             app.render();
         }),
@@ -522,20 +533,32 @@ fn primary_monitor() -> Option<RECT> {
     }
 }
 
-/// Places the canvas at the top center of the primary monitor.
-fn place_window(hwnd: HWND, dpi: u32) {
+/// A fresh island in Idle with the springs chosen in the config.
+fn new_island(config: &Config) -> Island {
+    Island::new(
+        config.animation.expand.spring(),
+        config.animation.collapse.spring(),
+    )
+}
+
+/// Places the canvas at the top center of the primary monitor, moved by the
+/// configured offset (in DIPs).
+fn place_window(hwnd: HWND, dpi: u32, offset: &Position) {
     let (w, h) = canvas_pixels(dpi as f32);
     let Some(m) = primary_monitor() else {
         return;
     };
+    let scale = dpi as f32 / 96.0;
+    let dx = (offset.offset_x * scale).round() as i32;
+    let dy = (offset.offset_y * scale).round() as i32;
     // SAFETY: moves our own window.
     unsafe {
-        let x = m.left + (m.right - m.left - w as i32) / 2;
+        let x = m.left + (m.right - m.left - w as i32) / 2 + dx;
         let _ = SetWindowPos(
             hwnd,
             None,
             x,
-            m.top,
+            m.top + dy,
             w as i32,
             h as i32,
             SWP_NOACTIVATE | SWP_NOZORDER,

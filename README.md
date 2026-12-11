@@ -51,3 +51,21 @@ cargo run
 Debug builds open a console with logs and enable the debug hotkeys described
 in [docs/ANIMATION.md](docs/ANIMATION.md#debug-controls-debug-builds).
 Quit with **Ctrl+Alt+Q** (there is no tray icon until M2).
+
+## Configuration
+
+On first run the island creates `%APPDATA%\FloatingIsland\config.toml` with
+every option, its default and a comment explaining it (see
+[src/config/default.toml](src/config/default.toml)):
+
+| Section | Key | Default | What it does |
+|---|---|---|---|
+| `position` | `offset_x`, `offset_y` | `0`, `0` | Moves the island from the top center, in DIPs |
+| `animation` | `expand`, `collapse` | `"snappy"`, `"smooth"` | Spring preset: `smooth`, `snappy` or `bouncy` |
+| `behavior` | `collapse_delay_ms` | `250` | Wait before collapsing after the pointer leaves |
+| `features` | `gaming_mode` | `true` | Hide in fullscreen apps and games |
+
+Changes apply on the next start. Missing keys keep their default. If the file
+has a mistake (a misspelled key, an unknown preset, a wrong type), the island
+logs where it is and runs with the defaults, without changing the file. To use
+another file, set `FLOATING_ISLAND_CONFIG` to its path.

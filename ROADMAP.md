@@ -35,7 +35,7 @@ Only the pill and its motion. No real data.
 
 - [x] Gaming mode: auto-hide in fullscreen / Direct3D exclusive apps
 - [ ] Tray icon with Quit and Open config
-- [ ] TOML config (position offset, presets, feature toggles)
+- [x] TOML config (position offset, presets, feature toggles)
 - [ ] Start with Windows (optional)
 - [ ] Reduced motion support
 - [ ] Monitor changes: resolution, DPI and primary monitor changes

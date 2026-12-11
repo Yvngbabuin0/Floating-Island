@@ -109,12 +109,24 @@ pub struct Island {
     content_opacity: Animated,
     content_scale: Animated,
     content_blur: Animated,
+    /// Shape springs for growing and shrinking (from the config).
+    expand: SpringConfig,
+    collapse: SpringConfig,
+}
+
+impl Default for Island {
+    fn default() -> Self {
+        Self::new(SpringConfig::snappy(), SpringConfig::smooth())
+    }
 }
 
 impl Island {
-    pub fn new() -> Self {
+    /// A new island in Idle, using `expand` and `collapse` for the shape.
+    pub fn new(expand: SpringConfig, collapse: SpringConfig) -> Self {
         let (w, h, r) = State::Idle.shape();
         Self {
+            expand,
+            collapse,
             state: State::Idle,
             width: Animated::new(w, 0.05),
             height: Animated::new(h, 0.05),
@@ -142,9 +154,9 @@ impl Island {
 
         let (w, h, r) = state.shape();
         let (config, shape_delay) = if expanding {
-            (SpringConfig::snappy(), Duration::ZERO)
+            (self.expand, Duration::ZERO)
         } else {
-            (SpringConfig::smooth(), SHAPE_DELAY_COLLAPSE)
+            (self.collapse, SHAPE_DELAY_COLLAPSE)
         };
         self.width.animate_to(w, config, now, shape_delay);
         self.height.animate_to(h, config, now, shape_delay);
@@ -260,7 +272,7 @@ mod tests {
 
     #[test]
     fn expands_and_settles_on_target_shape() {
-        let mut island = Island::new();
+        let mut island = Island::default();
         let now = Instant::now();
         assert!(island.set_state(State::Expanded, now));
         settle(&mut island, now);
@@ -273,7 +285,7 @@ mod tests {
 
     #[test]
     fn collapse_removes_content() {
-        let mut island = Island::new();
+        let mut island = Island::default();
         let now = Instant::now();
         island.set_state(State::Compact, now);
         let now = settle(&mut island, now);
@@ -288,7 +300,7 @@ mod tests {
     #[cfg(debug_assertions)]
     fn debug_readout_keeps_a_fixed_width() {
         // The console line is overwritten in place, so it must not shrink.
-        let mut island = Island::new();
+        let mut island = Island::default();
         let now = Instant::now();
         let idle = island.debug_readout();
         island.set_state(State::Expanded, now);
@@ -299,8 +311,33 @@ mod tests {
     }
 
     #[test]
+    fn uses_the_configured_springs() {
+        // A bouncy expand overshoots the target width; the default doesn't
+        // overshoot as much.
+        let peak = |island: &mut Island| {
+            let start = Instant::now();
+            island.set_state(State::Expanded, start);
+            let dt = Duration::from_micros(6944);
+            let mut now = start;
+            let mut max: f32 = 0.0;
+            for _ in 0..1000 {
+                now += dt;
+                island.tick(dt.as_secs_f32(), now);
+                max = max.max(island.frame().width);
+            }
+            max
+        };
+        let snappy = peak(&mut Island::default());
+        let bouncy = peak(&mut Island::new(
+            SpringConfig::bouncy(),
+            SpringConfig::smooth(),
+        ));
+        assert!(bouncy > snappy, "bouncy {bouncy} vs snappy {snappy}");
+    }
+
+    #[test]
     fn same_state_is_a_no_op() {
-        let mut island = Island::new();
+        let mut island = Island::default();
         assert!(!island.set_state(State::Idle, Instant::now()));
     }
 }

@@ -1,0 +1,24 @@
+# Floating Island configuration.
+# Changes apply the next time the island starts.
+
+[position]
+# Moves the island from the top center of the primary monitor, in DIPs
+# (1 DIP is 1 pixel at 100% scaling). Positive x moves it right,
+# positive y moves it down.
+offset_x = 0
+offset_y = 0
+
+[animation]
+# Spring presets: "smooth" (no bounce), "snappy" (a little bounce)
+# or "bouncy" (more bounce).
+expand = "snappy"
+collapse = "smooth"
+
+[behavior]
+# How long the island waits before collapsing after the pointer
+# leaves it, in milliseconds.
+collapse_delay_ms = 250
+
+[features]
+# Hide the island while a fullscreen app or game is in front.
+gaming_mode = true
