@@ -52,7 +52,13 @@ Debug builds open a console with logs and enable the debug hotkeys described
 in [docs/ANIMATION.md](docs/ANIMATION.md#debug-controls-debug-builds).
 The island adds a pill icon to the notification area (Windows 11 puts new
 icons under the "Show hidden icons" arrow; drag it to the taskbar to keep it
-visible). Click it for **Open config** and **Quit**. **Ctrl+Alt+Q** also quits.
+visible). Click it for **Open config**, **Start with Windows** and **Quit**.
+**Ctrl+Alt+Q** also quits.
+
+**Start with Windows** is off by default. It adds the island to the per-user
+`Run` registry key, so it also shows up in Windows' Startup apps page
+(Settings > Apps > Startup, or Task Manager), and the menu's tick follows
+what you set there.
 
 ## Configuration
 

@@ -96,6 +96,16 @@ click. "Open config" uses the app registered for `.toml` and falls back to
 Notepad when there is none (otherwise Windows shows its "Open with" dialog).
 The icon is added again when Explorer restarts (`TaskbarCreated`).
 
+## 2026-12-11 — Start with Windows lives in the registry, not the config
+
+Windows already has a Startup apps page (Settings and Task Manager) that
+turns entries off through `StartupApproved`. A `start_with_windows` key in
+our config would disagree with it as soon as the user used that page, so
+the per-user `Run` key is the only source of truth. The tray menu shows a
+tick when the `Run` value exists and `StartupApproved` doesn't mark it off,
+and turning it on clears that mark. It is off by default and the entry
+points to the executable that turned it on.
+
 ## Pending
 
 - Versioning scheme and release process.

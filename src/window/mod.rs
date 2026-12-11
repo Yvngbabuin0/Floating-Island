@@ -445,6 +445,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         tray::WM_TRAY if tray::opens_menu(lparam) => {
             match tray::show_menu(hwnd) {
                 Some(tray::Command::OpenConfig) => tray::open_config(),
+                Some(tray::Command::ToggleStartWithWindows) => tray::toggle_start_with_windows(),
                 // SAFETY: ends the message loop on this thread.
                 Some(tray::Command::Quit) => unsafe { PostQuitMessage(0) },
                 None => {}
