@@ -76,6 +76,17 @@ It hides at once, with no fade-out: any frame drawn over a game can add
 latency. It comes back in Idle. Debug builds log every check with the
 foreground window's class and frame.
 
+## 2026-12-11 — Config: read once, strict, never fatal
+
+`%APPDATA%\FloatingIsland\config.toml`, created with commented defaults on
+first run. It is read once at startup: watching the file would mean another
+listener for a file that rarely changes, so changes apply on restart (live
+reload can come with the tray's "Open config").
+
+Unknown keys are errors (`deny_unknown_fields`) so a typo isn't silently
+ignored. Any error falls back to the defaults for the whole file and the
+file is never overwritten, so a mistake can't destroy the user's edits.
+
 ## Pending
 
 - Versioning scheme and release process.
