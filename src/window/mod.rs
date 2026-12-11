@@ -76,7 +76,13 @@ struct App {
 struct FrameStats {
     started: Option<Instant>,
     frames: u32,
+    /// When the live spring readout was last printed.
+    last_readout: Option<Instant>,
 }
+
+/// How often the live spring readout is refreshed while animating.
+#[cfg(debug_assertions)]
+const LIVE_READOUT_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
@@ -178,7 +184,7 @@ impl App {
             self.last_frame = Some(Instant::now());
             self.stats = FrameStats {
                 started: Some(Instant::now()),
-                frames: 0,
+                ..Default::default()
             };
         }
     }
@@ -193,10 +199,14 @@ impl App {
         self.animating = self.island.tick(dt * self.time_scale, now);
         self.stats.frames += 1;
         self.render();
+        #[cfg(debug_assertions)]
+        self.print_live_readout(now);
         if !self.animating {
             self.last_frame = None;
             #[cfg(debug_assertions)]
             if let Some(started) = self.stats.started.take() {
+                // End the live readout line so it stays as the final values.
+                eprintln!();
                 let ms = started.elapsed().as_secs_f32() * 1000.0;
                 let fps = self.stats.frames as f32 / (ms / 1000.0).max(f32::EPSILON);
                 eprintln!(
@@ -261,6 +271,21 @@ impl App {
         }
         self.region = None;
         self.render();
+    }
+
+    /// Rewrites one console line with the live spring values while animating,
+    /// throttled so printing doesn't cost frames.
+    #[cfg(debug_assertions)]
+    fn print_live_readout(&mut self, now: Instant) {
+        let due = self
+            .stats
+            .last_readout
+            .is_none_or(|last| now - last >= LIVE_READOUT_INTERVAL);
+        if due || !self.animating {
+            self.stats.last_readout = Some(now);
+            // Fixed-width fields overwrite the previous line without escape codes.
+            eprint!("\r[live] {}", self.island.debug_readout());
+        }
     }
 
     #[cfg(debug_assertions)]
