@@ -1,0 +1,23 @@
+[package]
+name = "floating-island"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+description = "A lightweight, Apple-style dynamic island for Windows 11"
+repository = "https://github.com/Yvngbabuin0/Floating-Island"
+publish = false
+
+[dependencies]
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
