@@ -87,6 +87,15 @@ Unknown keys are errors (`deny_unknown_fields`) so a typo isn't silently
 ignored. Any error falls back to the defaults for the whole file and the
 file is never overwritten, so a mistake can't destroy the user's edits.
 
+## 2026-12-11 — Tray icon drawn at runtime
+
+The tray icon is a pill drawn in code (dark fill, light outline, so it reads
+on light and dark taskbars) at the small-icon size for the current DPI. No
+image file or resource compiler is needed. The menu opens on left or right
+click. "Open config" uses the app registered for `.toml` and falls back to
+Notepad when there is none (otherwise Windows shows its "Open with" dialog).
+The icon is added again when Explorer restarts (`TaskbarCreated`).
+
 ## Pending
 
 - Versioning scheme and release process.

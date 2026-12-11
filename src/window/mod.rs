@@ -31,6 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{Result, w};
 
+mod tray;
+
 use crate::config::{Config, Position};
 use crate::island::{Frame, Island, State};
 use crate::render::{Renderer, canvas_pixels};
@@ -79,6 +81,7 @@ struct App {
     gaming: bool,
     /// `None` when gaming mode is turned off in the config.
     _watcher: Option<FullscreenWatcher>,
+    tray: tray::Tray,
     config: Config,
 }
 
@@ -108,6 +111,7 @@ pub fn run(config: Config) -> Result<()> {
     let renderer = Renderer::new(hwnd, dpi)?;
     place_window(hwnd, dpi, &config.position);
     register_hotkeys(hwnd);
+    let tray = tray::Tray::new(hwnd, dpi);
     let watcher = config
         .features
         .gaming_mode
@@ -132,6 +136,7 @@ pub fn run(config: Config) -> Result<()> {
         stats: FrameStats::default(),
         gaming: gaming.is_some(),
         _watcher: watcher,
+        tray,
         config,
     };
     app.render();
@@ -341,6 +346,7 @@ impl App {
     fn on_dpi_changed(&mut self, dpi: u32) {
         self.dpi = dpi.max(96);
         place_window(self.hwnd, self.dpi, &self.config.position);
+        self.tray.set_dpi(self.dpi);
         if let Err(error) = self.renderer.set_dpi(self.dpi) {
             eprintln!("[render] DPI change failed: {error}");
         }
@@ -435,6 +441,16 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             app.check_gaming();
         }),
+        // The menu runs a modal loop, so it is shown without borrowing the app.
+        tray::WM_TRAY if tray::opens_menu(lparam) => {
+            match tray::show_menu(hwnd) {
+                Some(tray::Command::OpenConfig) => tray::open_config(),
+                // SAFETY: ends the message loop on this thread.
+                Some(tray::Command::Quit) => unsafe { PostQuitMessage(0) },
+                None => {}
+            }
+            Some(())
+        }
         WM_LBUTTONDOWN => with_app(|app| app.set_pressed(true)),
         WM_LBUTTONUP => with_app(|app| {
             app.set_pressed(false);
@@ -473,6 +489,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             unsafe { PostQuitMessage(0) };
             Some(())
         }
+        msg if tray::is_taskbar_created(msg) => with_app(|app| app.tray.add()),
         _ => None,
     };
     if handled.is_some() {
