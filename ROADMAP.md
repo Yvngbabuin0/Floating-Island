@@ -44,7 +44,7 @@ Only the pill and its motion. No real data.
 
 ## M3 — Media
 
-- [ ] Media session listener (`GlobalSystemMediaTransportControlsSessionManager`)
+- [x] Media session listener (`GlobalSystemMediaTransportControlsSessionManager`)
 - [ ] Compact view: album art + animated waveform
 - [ ] Expanded view: title, artist, play/pause, previous, next, progress
 - [ ] Content transitions: staggered fade, scale and blur

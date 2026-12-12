@@ -89,11 +89,15 @@ impl Default for Behavior {
 #[serde(default, deny_unknown_fields)]
 pub struct Features {
     pub gaming_mode: bool,
+    pub media: bool,
 }
 
 impl Default for Features {
     fn default() -> Self {
-        Self { gaming_mode: true }
+        Self {
+            gaming_mode: true,
+            media: true,
+        }
     }
 }
 
@@ -186,6 +190,7 @@ mod tests {
         assert_eq!(config.animation.expand, Preset::Bouncy);
         assert_eq!(config.animation.collapse, Preset::Smooth);
         assert!(!config.features.gaming_mode);
+        assert!(config.features.media);
         assert_eq!(config.behavior.collapse_delay_ms, 250);
     }
 
