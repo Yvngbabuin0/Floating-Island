@@ -72,6 +72,7 @@ every option, its default and a comment explaining it (see
 | `animation` | `expand`, `collapse` | `"snappy"`, `"smooth"` | Spring preset: `smooth`, `snappy` or `bouncy` |
 | `behavior` | `collapse_delay_ms` | `250` | Wait before collapsing after the pointer leaves |
 | `features` | `gaming_mode` | `true` | Hide in fullscreen apps and games |
+| `features` | `media` | `true` | Follow what is playing in Spotify, browsers and other media apps |
 
 **Open config** in the tray menu opens the file in the app registered for
 `.toml` files, or in Notepad. Changes apply on the next start. Missing keys keep their default. If the file

@@ -22,3 +22,5 @@ collapse_delay_ms = 250
 [features]
 # Hide the island while a fullscreen app or game is in front.
 gaming_mode = true
+# Follow what is playing in Spotify, browsers and other media apps.
+media = true

@@ -117,6 +117,16 @@ DPI afterwards and redraws at that scale, instead of relying on a
 `WM_DPICHANGED` that can arrive while the app is busy. Showing the island on
 other monitors stays in the multi-monitor item of the backlog.
 
+## 2026-12-12 — Media sessions are read on a background thread
+
+Reading a song's details is asynchronous and depends on the player
+answering, so doing it on the window's thread could freeze an animation.
+A `media` thread owns the WinRT objects, sleeps until Windows reports a
+change, and posts `WM_MEDIA` only when the song or its playing state really
+changed (players often report the same song several times). It follows the
+session Windows considers current, the same one the media keys control. In
+gaming mode it unsubscribes, and it catches up when the game closes.
+
 ## Pending
 
 - Versioning scheme and release process.

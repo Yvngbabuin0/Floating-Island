@@ -41,6 +41,7 @@ use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
     reduced_motion,
 };
+use crate::widgets::media::{MediaWatcher, WM_MEDIA};
 
 const TIMER_COLLAPSE: usize = 1;
 /// Games often switch to fullscreen a moment after they become the
@@ -85,6 +86,8 @@ struct App {
     gaming: bool,
     /// `None` when gaming mode is turned off in the config.
     _watcher: Option<FullscreenWatcher>,
+    /// `None` when media is turned off in the config.
+    media: Option<MediaWatcher>,
     tray: tray::Tray,
     config: Config,
     /// Windows' animation effects are off: the island fades instead of moving.
@@ -133,6 +136,11 @@ pub fn run(config: Config) -> Result<()> {
         eprintln!("[gaming] on at startup ({reason})");
     }
 
+    let media = config
+        .features
+        .media
+        .then(|| MediaWatcher::new(hwnd, gaming.is_some()));
+
     let mut app = App {
         hwnd,
         renderer,
@@ -146,6 +154,7 @@ pub fn run(config: Config) -> Result<()> {
         stats: FrameStats::default(),
         gaming: gaming.is_some(),
         _watcher: watcher,
+        media,
         tray,
         config,
         reduced_motion: reduced,
@@ -334,6 +343,9 @@ impl App {
             return;
         }
         self.gaming = reason.is_some();
+        if let Some(media) = &self.media {
+            media.set_paused(self.gaming);
+        }
         if let Some(reason) = reason {
             eprintln!("[gaming] on ({reason}): hiding");
             // Hide at once: any frame drawn over a game can cost it latency.
@@ -363,6 +375,14 @@ impl App {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
+        }
+    }
+
+    /// The song, or whether it is playing, changed.
+    fn on_media_changed(&mut self) {
+        match self.media.as_ref().and_then(MediaWatcher::now_playing) {
+            Some(song) => eprintln!("[media] {song}"),
+            None => eprintln!("[media] nothing"),
         }
     }
 
@@ -483,6 +503,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             app.check_gaming();
         }),
+        WM_MEDIA => with_app(App::on_media_changed),
         // The menu runs a modal loop, so it is shown without borrowing the app.
         tray::WM_TRAY if tray::opens_menu(lparam) => {
             match tray::show_menu(hwnd) {
