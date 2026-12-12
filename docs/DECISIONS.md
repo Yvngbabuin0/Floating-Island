@@ -106,6 +106,17 @@ tick when the `Run` value exists and `StartupApproved` doesn't mark it off,
 and turning it on clears that mark. It is off by default and the entry
 points to the executable that turned it on.
 
+## 2026-12-11 — The island follows the primary monitor
+
+The island always sits on the primary monitor. On `WM_DISPLAYCHANGE`
+(resolution or monitor layout) and on `WM_SETTINGCHANGE` with
+`SPI_SETWORKAREA` (which Windows also sends when the primary monitor
+changes), it moves back to the top center of the current primary monitor.
+If that move lands on a monitor with another scale, it reads the window's
+DPI afterwards and redraws at that scale, instead of relying on a
+`WM_DPICHANGED` that can arrive while the app is busy. Showing the island on
+other monitors stays in the multi-monitor item of the backlog.
+
 ## Pending
 
 - Versioning scheme and release process.
