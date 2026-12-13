@@ -63,8 +63,8 @@ Only the pill and its motion. No real data.
 ## M5 — Battery and split view
 
 - [x] Battery level and charging events
-- [ ] "Gooey" split into two bubbles when two activities are active
-- [ ] Activity priority rules (which one stays in the main bubble)
+- [x] "Gooey" split into two bubbles when two activities are active
+- [x] Activity priority rules (which one stays in the main bubble)
 
 **Exit:** music + charging show as two bubbles with a smooth split and merge.
 

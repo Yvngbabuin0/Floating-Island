@@ -7,7 +7,7 @@ use windows::Win32::Graphics::Direct2D::{
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
-    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
+    DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
     DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING,
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
     IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
@@ -58,6 +58,7 @@ pub struct Text {
     remaining_format: IDWriteTextFormat,
     number_format: IDWriteTextFormat,
     icon_format: IDWriteTextFormat,
+    small_icon_format: IDWriteTextFormat,
     song: Option<(IDWriteTextLayout, IDWriteTextLayout)>,
 }
 
@@ -68,10 +69,12 @@ impl Text {
         let elapsed_format = format(&factory, TEXT_FONT, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         let remaining_format = format(&factory, TEXT_FONT, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         let number_format = format(&factory, TEXT_FONT, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
+        let small_icon_format = format(&factory, ICON_FONT, 14.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         // SAFETY: plain setters on our own formats.
         unsafe {
             elapsed_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             remaining_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+            small_icon_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             number_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
         }
         Ok(Self {
@@ -80,6 +83,7 @@ impl Text {
             elapsed_format,
             remaining_format,
             number_format,
+            small_icon_format,
             icon_format: format(&factory, ICON_FONT, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             factory,
             song: None,
@@ -169,6 +173,20 @@ impl Text {
         y: f32,
     ) {
         line(dc, brush, icon, &self.icon_format, color, (x, x + 24.0), y);
+    }
+
+    /// An icon centered on a point.
+    pub fn draw_centered_icon(
+        &self,
+        dc: &ID2D1DeviceContext,
+        brush: &ID2D1SolidColorBrush,
+        icon: &str,
+        color: D2D1_COLOR_F,
+        x: f32,
+        y: f32,
+    ) {
+        let format = &self.small_icon_format;
+        line(dc, brush, icon, format, color, (x - 12.0, x + 12.0), y);
     }
 
     /// A number that ends at `right`, centered vertically on `y`.

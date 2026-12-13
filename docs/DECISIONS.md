@@ -188,6 +188,17 @@ removed, and when it falls to 20% and 10%. Other changes of the level are
 too frequent to interrupt. It uses the same bar as the volume until the split
 view exists. Built on a desktop PC; not tried on a real battery yet.
 
+## 2026-12-12 — Which activity goes where
+
+1. The expanded view is in use: nothing interrupts it.
+2. A song keeps the main pill. The volume, the brightness or the battery get
+   the second bubble, so the song doesn't disappear on every key press.
+3. Without a song, they take the main pill.
+4. There is room for one of them: the newest replaces the previous.
+
+The main pill doesn't move to make room: it stays centered, and nothing in it
+shifts.
+
 ## Pending
 
 - Versioning scheme and release process.
