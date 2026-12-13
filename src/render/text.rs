@@ -34,6 +34,7 @@ pub const ICON_MUTED: &str = "\u{E74F}";
 pub const ICON_VOLUME_LOW: &str = "\u{E993}";
 pub const ICON_VOLUME_MEDIUM: &str = "\u{E994}";
 pub const ICON_VOLUME_HIGH: &str = "\u{E995}";
+pub const ICON_BRIGHTNESS: &str = "\u{E706}";
 
 pub struct Text {
     factory: IDWriteFactory,

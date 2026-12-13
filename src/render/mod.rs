@@ -46,9 +46,9 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::island::swap::Look;
 use crate::island::{Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame};
+use crate::widgets::Level;
 use crate::widgets::artwork::{ARTWORK_SIZE, Artwork};
 use crate::widgets::media::Controls;
-use crate::widgets::volume::Volume;
 use squircle::Segment;
 use text::Text;
 
@@ -78,7 +78,7 @@ pub struct View {
     pub controls: Controls,
     pub hovered: Option<Button>,
     pub pressed: Option<Button>,
-    pub volume: Option<Volume>,
+    pub level: Option<Level>,
 }
 
 pub struct Renderer {
@@ -485,7 +485,7 @@ impl Renderer {
             }
             Content::Level => {
                 let mid = top + frame.height / 2.0;
-                self.level(media.volume, frame.level, left + 14.0, right - 16.0, mid);
+                self.level(media.level, frame.level, left + 14.0, right - 16.0, mid);
             }
             Content::Expanded => {
                 self.progress(media, left + 20.0, right - 20.0, top + 108.0);
@@ -497,24 +497,25 @@ impl Renderer {
         Ok(())
     }
 
-    /// Speaker, bar and percentage, centered on `y`. `level` is the animated
+    /// Icon, bar and percentage, centered on `y`. `position` is the animated
     /// position of the bar.
-    fn level(&self, volume: Option<Volume>, level: f32, left: f32, right: f32, y: f32) {
+    fn level(&self, level: Option<Level>, position: f32, left: f32, right: f32, y: f32) {
         const HEIGHT: f32 = 6.0;
-        let Some(volume) = volume else {
+        let Some(level) = level else {
             return;
         };
-        let silent = volume.is_silent();
-        let icon = match volume.percent() {
+        let silent = matches!(level, Level::Volume(volume) if volume.is_silent());
+        let icon = match (level, level.percent()) {
+            (Level::Brightness(_), _) => text::ICON_BRIGHTNESS,
             _ if silent => text::ICON_MUTED,
-            1..=33 => text::ICON_VOLUME_LOW,
-            34..=66 => text::ICON_VOLUME_MEDIUM,
+            (_, 0..=33) => text::ICON_VOLUME_LOW,
+            (_, 34..=66) => text::ICON_VOLUME_MEDIUM,
             _ => text::ICON_VOLUME_HIGH,
         };
         let ink = gray(if silent { 0.55 } else { 1.0 });
         self.text
             .draw_icon(&self.dc, &self.brush, icon, ink, left, y);
-        let percent = volume.percent().to_string();
+        let percent = level.percent().to_string();
         self.text
             .draw_number(&self.dc, &self.brush, &percent, ink, right, y);
 
@@ -522,7 +523,7 @@ impl Renderer {
         let width = right - 34.0 - bar;
         let top = y - HEIGHT / 2.0;
         self.rounded(bar, top, width, HEIGHT, HEIGHT / 2.0, gray(0.22));
-        let filled = width * level;
+        let filled = width * position;
         if filled >= 0.5 {
             // Rounded ends need at least a full circle.
             let filled = filled.max(HEIGHT);
