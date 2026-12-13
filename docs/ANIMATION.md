@@ -111,7 +111,7 @@ All values live in `src/island/mod.rs` and `src/anim/mod.rs`.
 |---|---|---|
 | Idle | 126 × 36 | 18 (pill) |
 | Compact (hover) | 240 × 40 | 20 (pill) |
-| Level (volume) | 240 × 40 | 20 (pill) |
+| Level (volume, brightness) | 240 × 40 | 20 (pill) |
 | Expanded (click) | 400 × 180 | 44, smoothing 0.6 |
 
 | Transition | Value |

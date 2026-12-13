@@ -26,5 +26,7 @@ gaming_mode = true
 media = true
 # Show the volume for a moment when it changes.
 volume = true
-# Hide the Windows volume popup, so only the island shows it. Needs "volume".
+# Show the brightness when its keys are pressed (laptops only).
+brightness = true
+# Hide the Windows popup for whatever the island shows instead.
 hide_windows_popup = true

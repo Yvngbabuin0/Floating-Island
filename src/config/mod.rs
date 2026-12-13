@@ -91,6 +91,7 @@ pub struct Features {
     pub gaming_mode: bool,
     pub media: bool,
     pub volume: bool,
+    pub brightness: bool,
     pub hide_windows_popup: bool,
 }
 
@@ -100,6 +101,7 @@ impl Default for Features {
             gaming_mode: true,
             media: true,
             volume: true,
+            brightness: true,
             hide_windows_popup: true,
         }
     }

@@ -167,6 +167,20 @@ This relies on undocumented window details (class and styles), so a Windows
 update may break it; then both show up. `features.hide_windows_popup` turns
 it off.
 
+## 2026-12-12 — Brightness only for built-in screens, and only for the keys
+
+WMI reports brightness changes of built-in screens. Waiting for them blocks,
+so a thread does it, and ends at once on a PC without such a screen. External
+monitors (DDC/CI) don't report changes: following them would mean asking all
+the time, at about 50 ms each on the development PC, so they are left out.
+
+Windows also changes the brightness by itself, with the light in the room or
+to save battery. It opens its popup only for the keys, so the island shows
+the brightness only when that popup opens. With `hide_windows_popup` off it
+isn't watched, and every change is shown.
+
+This was built on a desktop PC and has not been tried on a laptop yet.
+
 ## Pending
 
 - Versioning scheme and release process.
