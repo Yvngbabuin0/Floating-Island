@@ -28,6 +28,8 @@
   - `TOOLWINDOW`: no taskbar button and no Alt+Tab entry.
   - `NOACTIVATE`: clicking the island never steals focus from the game or app.
   - `NOREDIRECTIONBITMAP`: DirectComposition owns the window content.
+- `DWMWA_EXCLUDED_FROM_PEEK`: the island stays on screen while a taskbar
+  preview turns the other windows to glass.
 - Placement: top center of the **primary monitor**, DPI-aware (Per-Monitor V2).
 - Input: hit testing follows the island's current shape. Clicks outside the
   shape pass through to the window below.
