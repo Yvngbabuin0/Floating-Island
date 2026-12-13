@@ -3,9 +3,12 @@
 //! The state machine decides the target shape and content; the springs in
 //! [`crate::anim`] move the current values towards it.
 
+pub mod swap;
+
 use std::time::{Duration, Instant};
 
 use crate::anim::{Animated, SpringConfig};
+use swap::{Look, Swap};
 
 /// Size of the window canvas the island is drawn in, in DIPs.
 pub const CANVAS_WIDTH: f32 = 460.0;
@@ -43,6 +46,10 @@ const WAVE_SINES: [[(f32, f32); 2]; WAVE_BARS] = [
 ];
 /// Longest waveform step; avoids a jump after it was stopped.
 const WAVE_MAX_STEP: f32 = 0.1;
+/// How long the old artwork waits for a new one that hasn't arrived.
+const ARTWORK_WAIT: Duration = Duration::from_millis(600);
+/// When the song changes, the text follows the artwork after this long.
+const TEXT_DELAY: Duration = Duration::from_millis(60);
 /// Incoming content starts at this scale and blur.
 const CONTENT_START_SCALE: f32 = 0.92;
 const CONTENT_START_BLUR: f32 = 8.0;
@@ -104,6 +111,9 @@ pub struct Frame {
     pub content_blur: f32,
     /// Height of each waveform bar.
     pub wave: [f32; WAVE_BARS],
+    /// The artwork, and the title and artist, while the song changes.
+    pub artwork: Look,
+    pub text: Look,
 }
 
 impl Frame {
@@ -172,6 +182,8 @@ pub struct Island {
     collapse: SpringConfig,
     /// Windows' animation effects are off: fade instead of moving.
     reduced_motion: bool,
+    artwork: Swap,
+    text: Swap,
     playing: bool,
     /// How tall the waveform is: 0 is flat (paused), 1 is full.
     wave_level: Animated,
@@ -204,6 +216,8 @@ impl Island {
             content_opacity: Animated::new(0.0, 0.002),
             content_scale: Animated::new(1.0, 0.0005),
             content_blur: Animated::new(0.0, 0.02),
+            artwork: Swap::new(),
+            text: Swap::new(),
             playing: false,
             wave_level: Animated::new(0.0, 0.002),
             wave_time: 0.0,
@@ -242,6 +256,46 @@ impl Island {
                 .animate_to(level, SpringConfig::smooth(), now, Duration::ZERO);
         }
         true
+    }
+
+    /// Whether any content is on screen, so changing it should be animated.
+    pub fn shows_content(&self) -> bool {
+        self.content != Content::None
+    }
+
+    /// Starts replacing the artwork. `ready` is whether the new one is already
+    /// known: many players send it a moment after the title, so without it the
+    /// old one stays a little longer.
+    pub fn change_artwork(&mut self, ready: bool, now: Instant) {
+        let delay = if ready { Duration::ZERO } else { ARTWORK_WAIT };
+        self.artwork.start(now, delay, self.reduced_motion);
+    }
+
+    pub fn keep_artwork(&mut self, now: Instant) {
+        self.artwork.cancel(now);
+    }
+
+    /// Starts replacing the title and artist, right after the artwork.
+    pub fn change_text(&mut self, now: Instant) {
+        self.text.start(now, TEXT_DELAY, self.reduced_motion);
+    }
+
+    pub fn keep_text(&mut self, now: Instant) {
+        self.text.cancel(now);
+    }
+
+    /// Whether the new artwork, and the new text, take their place now.
+    pub fn take_swaps(&mut self, now: Instant) -> (bool, bool) {
+        (
+            self.artwork.take(now, self.reduced_motion),
+            self.text.take(now, self.reduced_motion),
+        )
+    }
+
+    /// Ends both changes at once.
+    pub fn finish_swaps(&mut self) {
+        self.artwork.finish();
+        self.text.finish();
     }
 
     /// Whether the waveform is on screen and moving, so it needs frames even
@@ -367,6 +421,8 @@ impl Island {
         ] {
             moving |= value.tick(dt, now);
         }
+        moving |= self.artwork.tick(dt, now);
+        moving |= self.text.tick(dt, now);
         moving || self.pending_content.is_some()
     }
 
@@ -401,6 +457,8 @@ impl Island {
             content_scale: self.content_scale.value(),
             content_blur: self.content_blur.value().max(0.0),
             wave: self.wave(),
+            artwork: self.artwork.look(),
+            text: self.text.look(),
         }
     }
 }

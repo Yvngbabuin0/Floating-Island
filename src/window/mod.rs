@@ -6,6 +6,7 @@
 //! every spring settles.
 
 use std::cell::RefCell;
+use std::sync::Arc;
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -42,6 +43,7 @@ use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
     reduced_motion,
 };
+use crate::widgets::artwork::Artwork;
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
 
 const TIMER_COLLAPSE: usize = 1;
@@ -104,6 +106,9 @@ struct App {
     media: Option<MediaWatcher>,
     /// The song on screen. Outlives the player by [`CLOSED_LINGER_MS`].
     song: Option<NowPlaying>,
+    /// What the renderer draws, which lags behind `song` while it fades.
+    shown_text: Option<(String, String)>,
+    shown_artwork: Option<Arc<Artwork>>,
     /// Where the island goes without the pointer: Compact while music plays.
     rest: State,
     /// Interval of the running [`TIMER_MEDIA`], if any.
@@ -180,6 +185,8 @@ pub fn run(config: Config) -> Result<()> {
         _watcher: watcher,
         media,
         song: None,
+        shown_text: None,
+        shown_artwork: None,
         rest: State::Idle,
         media_timer: None,
         hovered: None,
@@ -282,6 +289,13 @@ impl App {
             .min(MAX_DT);
         self.last_frame = Some(now);
         self.animating = self.island.tick(dt * self.time_scale, now);
+        let (artwork, text) = self.island.take_swaps(now);
+        if artwork {
+            self.upload_artwork();
+        }
+        if text {
+            self.upload_text();
+        }
         self.stats.frames += 1;
         self.render();
         #[cfg(debug_assertions)]
@@ -315,10 +329,12 @@ impl App {
         if let Err(error) = self.renderer.draw(&frame, &media) {
             // The GPU device was lost or reset: rebuild everything once.
             eprintln!("[render] {error}; recreating renderer");
+            self.renderer.detach();
             match Renderer::new(self.hwnd, self.dpi) {
                 Ok(renderer) => {
                     self.renderer = renderer;
-                    self.upload_song();
+                    self.upload_artwork();
+                    self.upload_text();
                     let _ = self.renderer.draw(&frame, &media);
                 }
                 Err(error) => eprintln!("[render] recreate failed: {error}"),
@@ -395,6 +411,9 @@ impl App {
                 let _ = KillTimer(Some(self.hwnd), TIMER_COLLAPSE);
             }
             self.island = new_island(&self.config, self.reduced_motion);
+            // A song change may have been cut short.
+            self.upload_artwork();
+            self.upload_text();
             self.animating = false;
             self.last_frame = None;
             self.tracking_mouse = false;
@@ -465,7 +484,7 @@ impl App {
             (None, Some(old)) => old.playing = false,
             (song, current) => *current = song,
         }
-        self.upload_song();
+        self.change_song();
         self.show_media();
     }
 
@@ -479,14 +498,61 @@ impl App {
             .is_none()
         {
             self.song = None;
-            self.upload_song();
+            self.change_song();
         }
         self.show_media();
     }
 
-    fn upload_song(&mut self) {
-        if let Err(error) = self.renderer.set_song(self.song.as_ref()) {
-            eprintln!("[render] song: {error}");
+    /// Moves the view from the song it shows to `song`. The artwork and the
+    /// text change separately, because they often arrive separately.
+    fn change_song(&mut self) {
+        let now = Instant::now();
+        let artwork = self.song.as_ref().and_then(|song| song.artwork.as_ref());
+        let same_artwork = artwork == self.shown_artwork.as_ref();
+        let ready = artwork.is_some();
+        let same_text = self.song_text() == self.shown_text;
+
+        if self.gaming || !self.island.shows_content() {
+            // Nobody sees it: no need to animate.
+            self.island.finish_swaps();
+            self.upload_artwork();
+            self.upload_text();
+            return;
+        }
+        if same_artwork {
+            self.island.keep_artwork(now);
+        } else {
+            self.island.change_artwork(ready, now);
+        }
+        if same_text {
+            self.island.keep_text(now);
+        } else {
+            self.island.change_text(now);
+        }
+        self.start_animating();
+    }
+
+    /// Title and artist of the current song.
+    fn song_text(&self) -> Option<(String, String)> {
+        let song = self.song.as_ref()?;
+        Some((song.title.clone(), song.artist.clone()))
+    }
+
+    fn upload_artwork(&mut self) {
+        self.shown_artwork = self.song.as_ref().and_then(|song| song.artwork.clone());
+        if let Err(error) = self.renderer.set_artwork(self.shown_artwork.as_deref()) {
+            eprintln!("[render] artwork: {error}");
+        }
+    }
+
+    fn upload_text(&mut self) {
+        self.shown_text = self.song_text();
+        let text = self.shown_text.as_ref();
+        if let Err(error) = self
+            .renderer
+            .set_text(text.map(|(title, artist)| (title.as_str(), artist.as_str())))
+        {
+            eprintln!("[render] text: {error}");
         }
     }
 

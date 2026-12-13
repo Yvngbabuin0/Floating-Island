@@ -21,6 +21,8 @@ use super::gray;
 const SONG_WIDTH: f32 = 280.0;
 const TITLE_HEIGHT: f32 = 22.0;
 const ARTIST_HEIGHT: f32 = 20.0;
+/// Height of the title and artist together.
+pub const SONG_HEIGHT: f32 = TITLE_HEIGHT + ARTIST_HEIGHT;
 
 pub struct Text {
     factory: IDWriteFactory,

@@ -47,7 +47,7 @@ Only the pill and its motion. No real data.
 - [x] Media session listener (`GlobalSystemMediaTransportControlsSessionManager`)
 - [x] Compact view: album art + animated waveform
 - [x] Expanded view: title, artist, play/pause, previous, next, progress
-- [ ] Content transitions: staggered fade, scale and blur
+- [x] Content transitions: staggered fade, scale and blur
 
 **Exit:** works with Spotify, browsers and the Windows media player.
 
