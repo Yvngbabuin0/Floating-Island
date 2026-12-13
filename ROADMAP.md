@@ -53,7 +53,7 @@ Only the pill and its motion. No real data.
 
 ## M4 — Volume and brightness
 
-- [ ] Core Audio volume callback; island shows level on change
+- [x] Core Audio volume callback; island shows level on change
 - [ ] Brightness via WMI (laptops); DDC/CI for external monitors (stretch)
 - [ ] Suppress the native Windows OSD
 

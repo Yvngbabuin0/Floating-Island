@@ -2,3 +2,4 @@
 
 pub mod artwork;
 pub mod media;
+pub mod volume;

@@ -48,6 +48,7 @@ use crate::island::swap::Look;
 use crate::island::{Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame};
 use crate::widgets::artwork::{ARTWORK_SIZE, Artwork};
 use crate::widgets::media::Controls;
+use crate::widgets::volume::Volume;
 use squircle::Segment;
 use text::Text;
 
@@ -67,15 +68,17 @@ const fn gray(v: f32) -> D2D1_COLOR_F {
     rgba(v, v, v, 1.0)
 }
 
-/// The parts of the media view that change while a song is on screen.
+/// What the content shows, besides the song set with [`Renderer::set_text`]
+/// and [`Renderer::set_artwork`].
 #[derive(Clone, Copy, Debug, Default)]
-pub struct MediaView {
+pub struct View {
     pub playing: bool,
     /// Elapsed and total seconds.
     pub progress: Option<(f32, f32)>,
     pub controls: Controls,
     pub hovered: Option<Button>,
     pub pressed: Option<Button>,
+    pub volume: Option<Volume>,
 }
 
 pub struct Renderer {
@@ -216,7 +219,7 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn draw(&mut self, frame: &Frame, media: &MediaView) -> Result<()> {
+    pub fn draw(&mut self, frame: &Frame, media: &View) -> Result<()> {
         let mut offset = POINT::default();
         // SAFETY: BeginDraw/EndDraw are paired on every path below, and the
         // bitmap wrapping the surface is released before EndDraw.
@@ -235,7 +238,7 @@ impl Renderer {
         surface: &IDXGISurface,
         offset: POINT,
         frame: &Frame,
-        media: &MediaView,
+        media: &View,
     ) -> Result<()> {
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -290,7 +293,7 @@ impl Renderer {
     fn draw_content(
         &self,
         frame: &Frame,
-        media: &MediaView,
+        media: &View,
         shape: &ID2D1PathGeometry1,
         island: Matrix3x2,
         center: Vector2,
@@ -446,8 +449,10 @@ impl Renderer {
     }
 
     fn song_artwork(&self, frame: &Frame) {
-        let (x, y, size, radius) = artwork_place(frame);
-        self.album_art(x, y, size, radius);
+        if matches!(frame.content, Content::Compact | Content::Expanded) {
+            let (x, y, size, radius) = artwork_place(frame);
+            self.album_art(x, y, size, radius);
+        }
     }
 
     fn song_text(&self, frame: &Frame) {
@@ -458,7 +463,7 @@ impl Renderer {
     }
 
     /// The rest of the content, anchored to the island's current edges.
-    fn content_shapes(&self, frame: &Frame, media: &MediaView) -> Result<()> {
+    fn content_shapes(&self, frame: &Frame, media: &View) -> Result<()> {
         let left = frame.center_x - frame.width / 2.0;
         let right = frame.center_x + frame.width / 2.0;
         let top = frame.top;
@@ -478,6 +483,10 @@ impl Renderer {
                     );
                 }
             }
+            Content::Level => {
+                let mid = top + frame.height / 2.0;
+                self.level(media.volume, frame.level, left + 14.0, right - 16.0, mid);
+            }
             Content::Expanded => {
                 self.progress(media, left + 20.0, right - 20.0, top + 108.0);
                 for button in Button::ALL {
@@ -488,8 +497,41 @@ impl Renderer {
         Ok(())
     }
 
+    /// Speaker, bar and percentage, centered on `y`. `level` is the animated
+    /// position of the bar.
+    fn level(&self, volume: Option<Volume>, level: f32, left: f32, right: f32, y: f32) {
+        const HEIGHT: f32 = 6.0;
+        let Some(volume) = volume else {
+            return;
+        };
+        let silent = volume.is_silent();
+        let icon = match volume.percent() {
+            _ if silent => text::ICON_MUTED,
+            1..=33 => text::ICON_VOLUME_LOW,
+            34..=66 => text::ICON_VOLUME_MEDIUM,
+            _ => text::ICON_VOLUME_HIGH,
+        };
+        let ink = gray(if silent { 0.55 } else { 1.0 });
+        self.text
+            .draw_icon(&self.dc, &self.brush, icon, ink, left, y);
+        let percent = volume.percent().to_string();
+        self.text
+            .draw_number(&self.dc, &self.brush, &percent, ink, right, y);
+
+        let bar = left + 30.0;
+        let width = right - 34.0 - bar;
+        let top = y - HEIGHT / 2.0;
+        self.rounded(bar, top, width, HEIGHT, HEIGHT / 2.0, gray(0.22));
+        let filled = width * level;
+        if filled >= 0.5 {
+            // Rounded ends need at least a full circle.
+            let filled = filled.max(HEIGHT);
+            self.rounded(bar, top, filled, HEIGHT, HEIGHT / 2.0, ink);
+        }
+    }
+
     /// Elapsed time, bar and remaining time, centered on `y`.
-    fn progress(&self, media: &MediaView, left: f32, right: f32, y: f32) {
+    fn progress(&self, media: &View, left: f32, right: f32, y: f32) {
         const LABEL: f32 = 46.0;
         const HEIGHT: f32 = 5.0;
         let top = y - HEIGHT / 2.0;
@@ -506,7 +548,7 @@ impl Renderer {
             .draw_times(&self.dc, &self.brush, (elapsed, total), (left, right), y);
     }
 
-    fn button(&self, button: Button, frame: &Frame, media: &MediaView) -> Result<()> {
+    fn button(&self, button: Button, frame: &Frame, media: &View) -> Result<()> {
         let (x, y) = button.center(frame);
         let enabled = match button {
             Button::Previous => media.controls.previous,

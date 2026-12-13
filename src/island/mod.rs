@@ -50,6 +50,11 @@ const WAVE_MAX_STEP: f32 = 0.1;
 const ARTWORK_WAIT: Duration = Duration::from_millis(600);
 /// When the song changes, the text follows the artwork after this long.
 const TEXT_DELAY: Duration = Duration::from_millis(60);
+/// The level bar follows the volume keys closely, without overshooting.
+const LEVEL_SPRING: SpringConfig = SpringConfig {
+    stiffness: 986.96, // SpringConfig::new(0.2, 0.0)
+    damping: 62.83,
+};
 /// Incoming content starts at this scale and blur.
 const CONTENT_START_SCALE: f32 = 0.92;
 const CONTENT_START_BLUR: f32 = 8.0;
@@ -58,6 +63,8 @@ const CONTENT_START_BLUR: f32 = 8.0;
 pub enum State {
     Idle,
     Compact,
+    /// The volume, for a moment after it changes.
+    Level,
     Expanded,
 }
 
@@ -65,7 +72,7 @@ impl State {
     fn rank(self) -> u8 {
         match self {
             State::Idle => 0,
-            State::Compact => 1,
+            State::Compact | State::Level => 1,
             State::Expanded => 2,
         }
     }
@@ -74,7 +81,7 @@ impl State {
     fn shape(self) -> (f32, f32, f32) {
         match self {
             State::Idle => (126.0, 36.0, 18.0),
-            State::Compact => (240.0, 40.0, 20.0),
+            State::Compact | State::Level => (240.0, 40.0, 20.0),
             State::Expanded => (400.0, 180.0, 44.0),
         }
     }
@@ -83,6 +90,7 @@ impl State {
         match self {
             State::Idle => Content::None,
             State::Compact => Content::Compact,
+            State::Level => Content::Level,
             State::Expanded => Content::Expanded,
         }
     }
@@ -93,6 +101,7 @@ impl State {
 pub enum Content {
     None,
     Compact,
+    Level,
     Expanded,
 }
 
@@ -114,6 +123,8 @@ pub struct Frame {
     /// The artwork, and the title and artist, while the song changes.
     pub artwork: Look,
     pub text: Look,
+    /// How full the level bar is, from 0 to 1.
+    pub level: f32,
 }
 
 impl Frame {
@@ -184,6 +195,7 @@ pub struct Island {
     reduced_motion: bool,
     artwork: Swap,
     text: Swap,
+    level: Animated,
     playing: bool,
     /// How tall the waveform is: 0 is flat (paused), 1 is full.
     wave_level: Animated,
@@ -218,6 +230,7 @@ impl Island {
             content_blur: Animated::new(0.0, 0.02),
             artwork: Swap::new(),
             text: Swap::new(),
+            level: Animated::new(0.0, 0.001),
             playing: false,
             wave_level: Animated::new(0.0, 0.002),
             wave_time: 0.0,
@@ -256,6 +269,16 @@ impl Island {
                 .animate_to(level, SpringConfig::smooth(), now, Duration::ZERO);
         }
         true
+    }
+
+    /// Moves the level bar, or places it at once with `animated` off.
+    pub fn set_level(&mut self, level: f32, animated: bool, now: Instant) {
+        if animated && !self.reduced_motion {
+            self.level
+                .animate_to(level, LEVEL_SPRING, now, Duration::ZERO);
+        } else {
+            self.level.set(level);
+        }
     }
 
     /// Whether any content is on screen, so changing it should be animated.
@@ -418,6 +441,7 @@ impl Island {
             &mut self.content_scale,
             &mut self.content_blur,
             &mut self.wave_level,
+            &mut self.level,
         ] {
             moving |= value.tick(dt, now);
         }
@@ -459,6 +483,7 @@ impl Island {
             wave: self.wave(),
             artwork: self.artwork.look(),
             text: self.text.look(),
+            level: self.level.value().clamp(0.0, 1.0),
         }
     }
 }
@@ -674,6 +699,37 @@ mod tests {
         }
         // Halfway between two buttons there is none.
         assert_eq!(Button::at(x - 30.0, y, &frame), None);
+    }
+
+    #[test]
+    fn level_replaces_the_compact_view_without_changing_the_shape() {
+        let mut island = Island::default();
+        let mut now = Instant::now();
+        let settle = |island: &mut Island, now: &mut Instant| {
+            for _ in 0..400 {
+                *now += Duration::from_millis(7);
+                let moving = island.tick(0.007, *now);
+                let level = island.frame().level;
+                assert!((0.0..=0.8).contains(&level), "overshoot: {level}");
+                if !moving {
+                    break;
+                }
+            }
+        };
+        island.set_level(0.3, false, now);
+        assert_eq!(island.frame().level, 0.3);
+        island.set_state(State::Compact, now);
+        settle(&mut island, &mut now);
+
+        island.set_state(State::Level, now);
+        island.set_level(0.8, true, now);
+        assert_eq!(island.frame().level, 0.3);
+        settle(&mut island, &mut now);
+        let frame = island.frame();
+        assert_eq!(frame.content, Content::Level);
+        assert_eq!(frame.level, 0.8);
+        let shape = (frame.width, frame.height, frame.radius);
+        assert_eq!(shape, State::Compact.shape());
     }
 
     #[test]

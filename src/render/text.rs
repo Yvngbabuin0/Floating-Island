@@ -1,6 +1,6 @@
 //! DirectWrite text: the song's title and artist, and the times.
 
-use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT, ID2D1DeviceContext, ID2D1SolidColorBrush,
 };
@@ -12,10 +12,14 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory,
     IDWriteFactory, IDWriteTextFormat, IDWriteTextLayout,
 };
-use windows::core::{HSTRING, Result, w};
+use windows::core::{HSTRING, PCWSTR, Result, w};
 use windows_numerics::Vector2;
 
 use super::gray;
+
+/// The interface and icon fonts of Windows 11.
+const TEXT_FONT: PCWSTR = w!("Segoe UI Variable Text");
+const ICON_FONT: PCWSTR = w!("Segoe Fluent Icons");
 
 /// Room for the title and artist; longer text ends in an ellipsis.
 const SONG_WIDTH: f32 = 280.0;
@@ -24,12 +28,21 @@ const ARTIST_HEIGHT: f32 = 20.0;
 /// Height of the title and artist together.
 pub const SONG_HEIGHT: f32 = TITLE_HEIGHT + ARTIST_HEIGHT;
 
+/// Glyphs of the Windows 11 icon font. The four speakers share their body, so
+/// only the waves change from one to the next.
+pub const ICON_MUTED: &str = "\u{E74F}";
+pub const ICON_VOLUME_LOW: &str = "\u{E993}";
+pub const ICON_VOLUME_MEDIUM: &str = "\u{E994}";
+pub const ICON_VOLUME_HIGH: &str = "\u{E995}";
+
 pub struct Text {
     factory: IDWriteFactory,
     title_format: IDWriteTextFormat,
     artist_format: IDWriteTextFormat,
     elapsed_format: IDWriteTextFormat,
     remaining_format: IDWriteTextFormat,
+    number_format: IDWriteTextFormat,
+    icon_format: IDWriteTextFormat,
     song: Option<(IDWriteTextLayout, IDWriteTextLayout)>,
 }
 
@@ -37,18 +50,22 @@ impl Text {
     pub fn new() -> Result<Self> {
         // SAFETY: plain factory creation.
         let factory: IDWriteFactory = unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)? };
-        let elapsed_format = format(&factory, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
-        let remaining_format = format(&factory, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let elapsed_format = format(&factory, TEXT_FONT, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let remaining_format = format(&factory, TEXT_FONT, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let number_format = format(&factory, TEXT_FONT, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         // SAFETY: plain setters on our own formats.
         unsafe {
             elapsed_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             remaining_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
+            number_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
         }
         Ok(Self {
-            title_format: format(&factory, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
-            artist_format: format(&factory, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
+            title_format: format(&factory, TEXT_FONT, 15.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?,
+            artist_format: format(&factory, TEXT_FONT, 13.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             elapsed_format,
             remaining_format,
+            number_format,
+            icon_format: format(&factory, ICON_FONT, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             factory,
             song: None,
         })
@@ -104,43 +121,105 @@ impl Text {
         (left, right): (f32, f32),
         y: f32,
     ) {
-        let rect = D2D_RECT_F {
-            left,
-            top: y - 10.0,
-            right,
-            bottom: y + 10.0,
-        };
         let (elapsed, remaining) = times(elapsed, total);
-        for (text, format) in [
-            (elapsed, &self.elapsed_format),
-            (remaining, &self.remaining_format),
-        ] {
-            // SAFETY: called while recording into the command list.
-            unsafe {
-                brush.SetColor(&gray(0.6));
-                dc.DrawText(
-                    &HSTRING::from(text),
-                    format,
-                    &rect,
-                    brush,
-                    D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
-                    DWRITE_MEASURING_MODE_NATURAL,
-                );
-            }
-        }
+        let color = gray(0.6);
+        line(
+            dc,
+            brush,
+            &elapsed,
+            &self.elapsed_format,
+            color,
+            (left, right),
+            y,
+        );
+        line(
+            dc,
+            brush,
+            &remaining,
+            &self.remaining_format,
+            color,
+            (left, right),
+            y,
+        );
+    }
+
+    /// An icon with its left edge at `x`, centered vertically on `y`.
+    pub fn draw_icon(
+        &self,
+        dc: &ID2D1DeviceContext,
+        brush: &ID2D1SolidColorBrush,
+        icon: &str,
+        color: D2D1_COLOR_F,
+        x: f32,
+        y: f32,
+    ) {
+        line(dc, brush, icon, &self.icon_format, color, (x, x + 24.0), y);
+    }
+
+    /// A number that ends at `right`, centered vertically on `y`.
+    pub fn draw_number(
+        &self,
+        dc: &ID2D1DeviceContext,
+        brush: &ID2D1SolidColorBrush,
+        number: &str,
+        color: D2D1_COLOR_F,
+        right: f32,
+        y: f32,
+    ) {
+        line(
+            dc,
+            brush,
+            number,
+            &self.number_format,
+            color,
+            (right - 40.0, right),
+            y,
+        );
     }
 }
 
-/// One line in the Windows 11 interface font, cut with an ellipsis.
+/// Draws one line of text between `left` and `right`, centered vertically on
+/// `y`. The format decides the alignment.
+fn line(
+    dc: &ID2D1DeviceContext,
+    brush: &ID2D1SolidColorBrush,
+    text: &str,
+    format: &IDWriteTextFormat,
+    color: D2D1_COLOR_F,
+    (left, right): (f32, f32),
+    y: f32,
+) {
+    let rect = D2D_RECT_F {
+        left,
+        top: y - 10.0,
+        right,
+        bottom: y + 10.0,
+    };
+    // SAFETY: called while recording into the command list.
+    unsafe {
+        brush.SetColor(&color);
+        dc.DrawText(
+            &HSTRING::from(text),
+            format,
+            &rect,
+            brush,
+            D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            DWRITE_MEASURING_MODE_NATURAL,
+        );
+    }
+}
+
+/// One line of text, cut with an ellipsis.
 fn format(
     factory: &IDWriteFactory,
+    font: PCWSTR,
     size: f32,
     weight: DWRITE_FONT_WEIGHT,
 ) -> Result<IDWriteTextFormat> {
     // SAFETY: plain object creation with valid arguments.
     unsafe {
         let format = factory.CreateTextFormat(
-            w!("Segoe UI Variable Text"),
+            font,
             None,
             weight,
             DWRITE_FONT_STYLE_NORMAL,
