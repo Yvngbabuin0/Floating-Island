@@ -38,13 +38,14 @@ mod tray;
 
 use crate::config::{Config, Position};
 use crate::island::{Button, Frame, Island, State};
-use crate::render::{MediaView, Renderer, canvas_pixels};
+use crate::render::{Renderer, View, canvas_pixels};
 use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
     reduced_motion,
 };
 use crate::widgets::artwork::Artwork;
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
+use crate::widgets::volume::{Volume, VolumeWatcher, WM_VOLUME, WM_VOLUME_DEVICE};
 
 const TIMER_COLLAPSE: usize = 1;
 /// Games often switch to fullscreen a moment after they become the
@@ -64,6 +65,9 @@ const PAUSED_LINGER_MS: u32 = 5000;
 /// two songs, so shrinking at once would make the island flicker.
 const CLOSED_LINGER_MS: u32 = 1000;
 const TIMER_LINGER: usize = 4;
+/// How long the volume stays in view after the last change.
+const LEVEL_MS: u32 = 1500;
+const TIMER_LEVEL: usize = 5;
 /// `ABN_FULLSCREENAPP`: a fullscreen app opened or closed.
 const ABN_FULLSCREENAPP: usize = 2;
 /// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
@@ -111,6 +115,12 @@ struct App {
     shown_artwork: Option<Arc<Artwork>>,
     /// Where the island goes without the pointer: Compact while music plays.
     rest: State,
+    /// `None` when turned off in the config, in gaming mode, or on failure.
+    volume_watcher: Option<VolumeWatcher>,
+    /// The last known volume; `None` without an audio output.
+    volume: Option<Volume>,
+    /// The volume changed less than [`LEVEL_MS`] ago.
+    level_shown: bool,
     /// Interval of the running [`TIMER_MEDIA`], if any.
     media_timer: Option<u32>,
     /// The expanded view's button under the pointer, and the one held down.
@@ -188,6 +198,9 @@ pub fn run(config: Config) -> Result<()> {
         shown_text: None,
         shown_artwork: None,
         rest: State::Idle,
+        volume_watcher: None,
+        volume: None,
+        level_shown: false,
         media_timer: None,
         hovered: None,
         pressed: None,
@@ -195,6 +208,7 @@ pub fn run(config: Config) -> Result<()> {
         config,
         reduced_motion: reduced,
     };
+    app.watch_volume();
     app.render();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
 
@@ -319,12 +333,13 @@ impl App {
     fn render(&mut self) {
         let frame = self.island.frame();
         let song = self.song.as_ref();
-        let media = MediaView {
+        let media = View {
             playing: song.is_some_and(|song| song.playing),
             progress: song.and_then(|song| song.progress(now_ticks())),
             controls: song.map(|song| song.controls).unwrap_or_default(),
             hovered: self.hovered,
             pressed: self.pressed,
+            volume: self.volume,
         };
         if let Err(error) = self.renderer.draw(&frame, &media) {
             // The GPU device was lost or reset: rebuild everything once.
@@ -402,6 +417,8 @@ impl App {
         if let Some(media) = &self.media {
             media.set_paused(self.gaming);
         }
+        self.level_shown = false;
+        self.watch_volume();
         if let Some(reason) = reason {
             eprintln!("[gaming] on ({reason}): hiding");
             // Hide at once: any frame drawn over a game can cost it latency.
@@ -440,6 +457,81 @@ impl App {
             // Back to the song from before; the media thread corrects it if
             // something changed during the game.
             self.show_media();
+        }
+    }
+
+    /// Where the island goes without the pointer.
+    fn resting_state(&self) -> State {
+        if self.level_shown {
+            State::Level
+        } else {
+            self.rest
+        }
+    }
+
+    /// Follows the volume, except during games.
+    fn watch_volume(&mut self) {
+        self.volume_watcher = None;
+        self.volume = None;
+        if self.gaming || !self.config.features.volume {
+            return;
+        }
+        match VolumeWatcher::new(self.hwnd) {
+            Ok(watcher) => {
+                self.volume = watcher.volume();
+                self.volume_watcher = Some(watcher);
+            }
+            Err(error) => eprintln!("[volume] not available: {error}"),
+        }
+        self.place_level();
+    }
+
+    /// Another output became the default. Its volume is not a change.
+    fn on_volume_device_changed(&mut self) {
+        if let Some(watcher) = &mut self.volume_watcher {
+            self.volume = watcher.follow_default_output();
+            self.place_level();
+        }
+    }
+
+    /// Puts the level bar at the current volume without moving it.
+    fn place_level(&mut self) {
+        let level = self.volume.map_or(0.0, |volume| volume.level);
+        self.island.set_level(level, false, Instant::now());
+    }
+
+    fn on_volume_changed(&mut self, volume: Volume) {
+        // Apps often set the volume or the mute to what it already was.
+        if self.volume_watcher.is_none() || self.volume == Some(volume) {
+            return;
+        }
+        self.volume = Some(volume);
+        #[cfg(debug_assertions)]
+        eprintln!("[volume] {}% muted={}", volume.percent(), volume.muted);
+        // The expanded view is in use: leave it alone.
+        let show = !self.gaming && self.island.state() != State::Expanded;
+        self.island.set_level(volume.level, show, Instant::now());
+        if !show {
+            return;
+        }
+        self.level_shown = true;
+        // SAFETY: one-shot timer on our own window; each change restarts it.
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_LEVEL, LEVEL_MS, None);
+        }
+        self.set_state(State::Level);
+        self.start_animating();
+    }
+
+    fn on_level_over(&mut self) {
+        self.level_shown = false;
+        if self.island.state() == State::Level {
+            let next = if self.tracking_mouse {
+                State::Compact
+            } else {
+                self.rest
+            };
+            self.set_state(next);
         }
     }
 
@@ -567,7 +659,7 @@ impl App {
         }
         // The pointer decides while it is over the island.
         if !self.tracking_mouse {
-            self.set_state(self.rest);
+            self.set_state(self.resting_state());
         }
         self.update_media_timer();
         if !self.animating {
@@ -752,7 +844,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
             }
             app.set_pressed(false);
-            app.set_state(app.rest);
+            app.set_state(app.resting_state());
         }),
         WM_APPBAR if wparam.0 != ABN_FULLSCREENAPP => None,
         WM_APPBAR | WM_GAMING_CHECK => with_app(|app| {
@@ -770,6 +862,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             app.check_gaming();
         }),
         WM_MEDIA => with_app(App::on_media_changed),
+        WM_VOLUME => with_app(|app| app.on_volume_changed(Volume::from_message(wparam, lparam))),
+        WM_VOLUME_DEVICE => with_app(App::on_volume_device_changed),
+        WM_TIMER if wparam.0 == TIMER_LEVEL => with_app(|app| {
+            // SAFETY: cancels our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_LEVEL);
+            }
+            app.on_level_over();
+        }),
         WM_TIMER if wparam.0 == TIMER_MEDIA => with_app(App::on_media_timer),
         WM_TIMER if wparam.0 == TIMER_LINGER => with_app(|app| {
             // SAFETY: cancels our own timer.

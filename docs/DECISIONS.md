@@ -138,6 +138,16 @@ The waveform needs constant drawing, which the performance rules avoid. A
 30 fps timer keeps it cheap: about 0.5% of the CPU on the development PC
 (with a game running), against the 1% budget.
 
+## 2026-12-12 — The volume takes over the pill for a moment
+
+A volume change replaces the compact content for 1.5 s after the last change,
+with the same shape, so the island doesn't jump while a key is held. The
+expanded view is left alone: it is in use. Changing the output (plugging in
+headphones) is not a volume change, so it shows nothing.
+
+Core Audio calls back on its own threads. The callbacks only post a message,
+and gaming mode unregisters them.
+
 ## Pending
 
 - Versioning scheme and release process.

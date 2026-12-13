@@ -90,6 +90,7 @@ impl Default for Behavior {
 pub struct Features {
     pub gaming_mode: bool,
     pub media: bool,
+    pub volume: bool,
 }
 
 impl Default for Features {
@@ -97,6 +98,7 @@ impl Default for Features {
         Self {
             gaming_mode: true,
             media: true,
+            volume: true,
         }
     }
 }

@@ -24,3 +24,5 @@ collapse_delay_ms = 250
 gaming_mode = true
 # Follow what is playing in Spotify, browsers and other media apps.
 media = true
+# Show the volume for a moment when it changes.
+volume = true
