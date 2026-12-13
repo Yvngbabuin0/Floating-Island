@@ -58,6 +58,8 @@ const MIN_BLUR: f32 = 0.05;
 const MIN_OPACITY: f32 = 0.002;
 
 const ISLAND_COLOR: D2D1_COLOR_F = rgba(0.0, 0.0, 0.0, 1.0);
+const GREEN: D2D1_COLOR_F = rgba(0.3, 0.85, 0.45, 1.0);
+const RED: D2D1_COLOR_F = rgba(1.0, 0.32, 0.28, 1.0);
 const TRANSPARENT: D2D1_COLOR_F = rgba(0.0, 0.0, 0.0, 0.0);
 
 const fn rgba(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
@@ -473,14 +475,7 @@ impl Renderer {
                 let mid = top + frame.height / 2.0;
                 for (i, h) in frame.wave.iter().enumerate() {
                     let x = right - 18.0 - (frame.wave.len() - 1 - i) as f32 * 5.5;
-                    self.rounded(
-                        x - 1.5,
-                        mid - h / 2.0,
-                        3.0,
-                        *h,
-                        1.5,
-                        rgba(0.3, 0.85, 0.45, 1.0),
-                    );
+                    self.rounded(x - 1.5, mid - h / 2.0, 3.0, *h, 1.5, GREEN);
                 }
             }
             Content::Level => {
@@ -507,12 +502,17 @@ impl Renderer {
         let silent = matches!(level, Level::Volume(volume) if volume.is_silent());
         let icon = match (level, level.percent()) {
             (Level::Brightness(_), _) => text::ICON_BRIGHTNESS,
+            (Level::Battery(battery), percent) => text::battery_icon(percent, battery.plugged),
             _ if silent => text::ICON_MUTED,
             (_, 0..=33) => text::ICON_VOLUME_LOW,
             (_, 34..=66) => text::ICON_VOLUME_MEDIUM,
             _ => text::ICON_VOLUME_HIGH,
         };
-        let ink = gray(if silent { 0.55 } else { 1.0 });
+        let ink = match level {
+            Level::Battery(battery) if battery.plugged => GREEN,
+            Level::Battery(battery) if battery.is_low() => RED,
+            _ => gray(if silent { 0.55 } else { 1.0 }),
+        };
         self.text
             .draw_icon(&self.dc, &self.brush, icon, ink, left, y);
         let percent = level.percent().to_string();

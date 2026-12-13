@@ -1,6 +1,7 @@
 //! Activity sources (media, volume, brightness, battery). Widgets only emit events.
 
 pub mod artwork;
+pub mod battery;
 pub mod brightness;
 pub mod media;
 pub mod volume;
@@ -11,6 +12,7 @@ pub enum Level {
     Volume(volume::Volume),
     /// From 0 to 100.
     Brightness(u32),
+    Battery(battery::Battery),
 }
 
 impl Level {
@@ -18,7 +20,7 @@ impl Level {
     pub fn fraction(&self) -> f32 {
         match self {
             Level::Volume(volume) => volume.level.clamp(0.0, 1.0),
-            Level::Brightness(percent) => *percent as f32 / 100.0,
+            Level::Brightness(_) | Level::Battery(_) => self.percent() as f32 / 100.0,
         }
     }
 
@@ -26,6 +28,7 @@ impl Level {
         match self {
             Level::Volume(volume) => volume.percent(),
             Level::Brightness(percent) => *percent,
+            Level::Battery(battery) => battery.percent,
         }
     }
 

@@ -25,12 +25,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
     HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
-    PostQuitMessage, RegisterClassExW, SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE,
-    WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE,
-    WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA,
+    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY,
+    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
+    WM_MOUSEMOVE, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
+    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Result, w};
 
@@ -46,6 +46,7 @@ use crate::system::{
 };
 use crate::widgets::Level;
 use crate::widgets::artwork::Artwork;
+use crate::widgets::battery::{Battery, BatteryWatcher, WM_BATTERY};
 use crate::widgets::brightness::{BrightnessWatcher, WM_BRIGHTNESS};
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
 use crate::widgets::volume::{Volume, VolumeWatcher, WM_VOLUME, WM_VOLUME_DEVICE};
@@ -70,6 +71,8 @@ const CLOSED_LINGER_MS: u32 = 1000;
 const TIMER_LINGER: usize = 4;
 /// How long the volume stays in view after the last change.
 const LEVEL_MS: u32 = 1500;
+/// The battery isn't shown in answer to a key, so it takes longer to notice.
+const BATTERY_MS: u32 = 3000;
 const TIMER_LEVEL: usize = 5;
 /// How long after Windows shows its popup we decide what it is for, and how
 /// recent a change must be to belong to it.
@@ -139,13 +142,17 @@ struct App {
     brightness_watcher: Option<BrightnessWatcher>,
     /// The last known brightness, from 0 to 100.
     brightness: Option<u32>,
-    /// The last change of any level, or press of a volume key.
+    /// `None` when turned off in the config.
+    battery_watcher: Option<BatteryWatcher>,
+    /// The last known battery status; `None` without a battery.
+    battery: Option<Battery>,
+    /// The last change of the volume or the brightness, or press of a volume key.
     reported: Option<Report>,
     /// What the pill shows in [`State::Level`].
     level: Option<Level>,
     /// `None` when the Windows volume popup isn't being hidden.
     popup: Option<Popup>,
-    /// `level` changed less than [`LEVEL_MS`] ago.
+    /// `level` is still shown, or would be without the pointer.
     level_shown: bool,
     /// Interval of the running [`TIMER_MEDIA`], if any.
     media_timer: Option<u32>,
@@ -205,6 +212,7 @@ pub fn run(config: Config) -> Result<()> {
         .features
         .brightness
         .then(|| BrightnessWatcher::new(hwnd));
+    let battery = config.features.battery.then(|| BatteryWatcher::new(hwnd));
     let media = config
         .features
         .media
@@ -232,6 +240,8 @@ pub fn run(config: Config) -> Result<()> {
         volume: None,
         brightness_watcher: brightness,
         brightness: None,
+        battery_watcher: battery,
+        battery: Battery::read(),
         reported: None,
         level: None,
         popup: None,
@@ -624,6 +634,32 @@ impl App {
         }
     }
 
+    /// The power status may have changed.
+    fn on_battery(&mut self) {
+        // Windows sends some of these messages without asking for them.
+        if self.battery_watcher.is_none() {
+            return;
+        }
+        let status = Battery::read();
+        let before = std::mem::replace(&mut self.battery, status);
+        let (Some(before), Some(battery)) = (before, status) else {
+            return;
+        };
+        if !battery.is_news(&before) {
+            return;
+        }
+        eprintln!("[battery] {}% plugged={}", battery.percent, battery.plugged);
+        // In the expanded view the pointer is busy with the song, and Windows
+        // gives its own low battery warning.
+        if !self.gaming && self.island.state() != State::Expanded {
+            self.show_level(Report {
+                from: Level::Battery(before),
+                to: Level::Battery(battery),
+                at: Instant::now(),
+            });
+        }
+    }
+
     fn popup_is_shown(&self) -> bool {
         self.popup.as_ref().is_some_and(Popup::is_shown)
     }
@@ -653,9 +689,12 @@ impl App {
         }
     }
 
-    /// Shows a level in the pill for [`LEVEL_MS`].
+    /// Shows a level in the pill for a moment.
     fn show_level(&mut self, report: Report) {
-        if let Some(popup) = &mut self.popup {
+        let is_battery = matches!(report.to, Level::Battery(_));
+        // Windows has no popup for the battery: an open one is about
+        // something else.
+        if !is_battery && let Some(popup) = &mut self.popup {
             popup.hide();
         }
         let now = Instant::now();
@@ -668,7 +707,8 @@ impl App {
         self.level_shown = true;
         // SAFETY: one-shot timer on our own window; each change restarts it.
         unsafe {
-            SetTimer(Some(self.hwnd), TIMER_LEVEL, LEVEL_MS, None);
+            let shown_ms = if is_battery { BATTERY_MS } else { LEVEL_MS };
+            SetTimer(Some(self.hwnd), TIMER_LEVEL, shown_ms, None);
         }
         self.set_state(State::Level);
         self.start_animating();
@@ -1019,6 +1059,15 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_VOLUME => with_app(|app| app.on_volume_changed(Volume::from_message(wparam, lparam))),
         WM_VOLUME_DEVICE => with_app(App::on_volume_device_changed),
         WM_BRIGHTNESS => with_app(|app| app.on_brightness(wparam.0 as u32, lparam.0 != 0)),
+        WM_POWERBROADCAST => {
+            // SAFETY: posts to our own window. This message is sent, not
+            // posted, so the app may be busy right now.
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_BATTERY, WPARAM(0), LPARAM(0));
+            }
+            None
+        }
+        WM_BATTERY => with_app(App::on_battery),
         WM_POPUP => with_app(|app| app.on_popup(HWND(wparam.0 as _), lparam.0 != 0)),
         WM_TIMER if wparam.0 == TIMER_POPUP => with_app(|app| {
             // SAFETY: cancels our own timer.
