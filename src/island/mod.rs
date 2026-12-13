@@ -55,6 +55,13 @@ const LEVEL_SPRING: SpringConfig = SpringConfig {
     stiffness: 986.96, // SpringConfig::new(0.2, 0.0)
     damping: 62.83,
 };
+/// Radius of the split bubble, and its gap to the main pill, in DIPs.
+const BUBBLE_RADIUS: f32 = 20.0;
+const BUBBLE_GAP: f32 = 8.0;
+/// The bubble starts at this share of its size, hidden inside the main pill.
+const BUBBLE_START_SIZE: f32 = 0.7;
+/// Most blur used to join the two shapes like liquid, in DIPs.
+const GOO_BLUR: f32 = 6.0;
 /// Incoming content starts at this scale and blur.
 const CONTENT_START_SCALE: f32 = 0.92;
 const CONTENT_START_BLUR: f32 = 8.0;
@@ -63,8 +70,10 @@ const CONTENT_START_BLUR: f32 = 8.0;
 pub enum State {
     Idle,
     Compact,
-    /// The volume, for a moment after it changes.
+    /// The volume or another level, for a moment after it changes.
     Level,
+    /// The song stays in the main pill and the level gets its own bubble.
+    Split,
     Expanded,
 }
 
@@ -72,7 +81,7 @@ impl State {
     fn rank(self) -> u8 {
         match self {
             State::Idle => 0,
-            State::Compact | State::Level => 1,
+            State::Compact | State::Level | State::Split => 1,
             State::Expanded => 2,
         }
     }
@@ -81,15 +90,20 @@ impl State {
     fn shape(self) -> (f32, f32, f32) {
         match self {
             State::Idle => (126.0, 36.0, 18.0),
-            State::Compact | State::Level => (240.0, 40.0, 20.0),
+            State::Compact | State::Level | State::Split => (240.0, 40.0, 20.0),
             State::Expanded => (400.0, 180.0, 44.0),
         }
+    }
+
+    /// Target of [`Island::split`].
+    fn split(self) -> f32 {
+        if self == State::Split { 1.0 } else { 0.0 }
     }
 
     fn content(self) -> Content {
         match self {
             State::Idle => Content::None,
-            State::Compact => Content::Compact,
+            State::Compact | State::Split => Content::Compact,
             State::Level => Content::Level,
             State::Expanded => Content::Expanded,
         }
@@ -125,19 +139,40 @@ pub struct Frame {
     pub text: Look,
     /// How full the level bar is, from 0 to 1.
     pub level: f32,
+    pub bubble: Option<Bubble>,
+}
+
+/// The second bubble of [`State::Split`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bubble {
+    pub center_x: f32,
+    pub center_y: f32,
+    pub radius: f32,
+    /// Blur that joins it to the main pill; 0 once they are apart.
+    pub goo: f32,
+    pub opacity: f32,
+    pub content_opacity: f32,
 }
 
 impl Frame {
-    /// The island's bounds with `scale` applied, as (left, top, right, bottom).
+    /// The bounds of the island and its bubble with `scale` applied, as (left, top, right, bottom).
     pub fn bounds(&self) -> (f32, f32, f32, f32) {
         let w = self.width * self.scale;
         let h = self.height * self.scale;
         let cy = self.top + self.height / 2.0;
+        let mut right = self.center_x + w / 2.0;
+        let mut margin = 0.0;
+        if let Some(bubble) = self.bubble {
+            let reach = bubble.center_x + bubble.radius - self.center_x;
+            right = right.max(self.center_x + reach * self.scale);
+            // The liquid swells a little over the edges of the shapes.
+            margin = bubble.goo / 2.0;
+        }
         (
-            self.center_x - w / 2.0,
-            cy - h / 2.0,
-            self.center_x + w / 2.0,
-            cy + h / 2.0,
+            self.center_x - w / 2.0 - margin,
+            cy - h / 2.0 - margin,
+            right + margin,
+            cy + h / 2.0 + margin,
         )
     }
 }
@@ -196,6 +231,9 @@ pub struct Island {
     artwork: Swap,
     text: Swap,
     level: Animated,
+    /// How far the bubble is: 0 is inside the main pill, 1 is apart. With
+    /// reduced motion it is the bubble's opacity.
+    split: Animated,
     playing: bool,
     /// How tall the waveform is: 0 is flat (paused), 1 is full.
     wave_level: Animated,
@@ -231,6 +269,7 @@ impl Island {
             artwork: Swap::new(),
             text: Swap::new(),
             level: Animated::new(0.0, 0.001),
+            split: Animated::new(0.0, 0.001),
             playing: false,
             wave_level: Animated::new(0.0, 0.002),
             wave_time: 0.0,
@@ -248,6 +287,7 @@ impl Island {
             self.height.set(h);
             self.radius.set(r);
             self.press.set(1.0);
+            self.split.set(self.state.split());
             self.content_scale.set(1.0);
             self.content_blur.set(0.0);
             self.wave_level.set(if self.playing { 1.0 } else { 0.0 });
@@ -324,7 +364,7 @@ impl Island {
     /// Whether the waveform is on screen and moving, so it needs frames even
     /// when every spring has settled.
     pub fn wave_is_moving(&self) -> bool {
-        self.playing && !self.reduced_motion && self.state == State::Compact
+        self.playing && !self.reduced_motion && matches!(self.state, State::Compact | State::Split)
     }
 
     /// Moves the waveform forward to `now`.
@@ -360,14 +400,22 @@ impl Island {
         self.state = state;
 
         let (w, h, r) = state.shape();
+        let split = state.split();
+        // Splitting leaves the song alone.
+        let content = self.pending_content.map_or(self.content, |(next, _)| next);
+        let changes_content = state.content() != content;
         if self.reduced_motion {
             // The shape changes at once; only opacity animates.
             self.width.set(w);
             self.height.set(h);
             self.radius.set(r);
-            self.content_opacity
-                .animate_to(0.0, REDUCED_FADE, now, Duration::ZERO);
-            self.pending_content = Some((state.content(), now + CONTENT_DELAY_EXPAND));
+            self.split
+                .animate_to(split, REDUCED_FADE, now, Duration::ZERO);
+            if changes_content {
+                self.content_opacity
+                    .animate_to(0.0, REDUCED_FADE, now, Duration::ZERO);
+                self.pending_content = Some((state.content(), now + CONTENT_DELAY_EXPAND));
+            }
             return true;
         }
         let (config, shape_delay) = if expanding {
@@ -378,11 +426,21 @@ impl Island {
         self.width.animate_to(w, config, now, shape_delay);
         self.height.animate_to(h, config, now, shape_delay);
         self.radius.animate_to(r, config, now, shape_delay);
+        let split_config = match state {
+            State::Split => self.expand,
+            // Out of the way before the pill outgrows it.
+            State::Expanded => SpringConfig::fade_out(),
+            _ => self.collapse,
+        };
+        self.split
+            .animate_to(split, split_config, now, Duration::ZERO);
 
         // Current content leaves quickly; the new content follows the shape.
-        self.content_opacity
-            .animate_to(0.0, SpringConfig::fade_out(), now, Duration::ZERO);
-        self.pending_content = Some((state.content(), now + CONTENT_DELAY_EXPAND));
+        if changes_content {
+            self.content_opacity
+                .animate_to(0.0, SpringConfig::fade_out(), now, Duration::ZERO);
+            self.pending_content = Some((state.content(), now + CONTENT_DELAY_EXPAND));
+        }
         true
     }
 
@@ -442,6 +500,7 @@ impl Island {
             &mut self.content_blur,
             &mut self.wave_level,
             &mut self.level,
+            &mut self.split,
         ] {
             moving |= value.tick(dt, now);
         }
@@ -484,8 +543,52 @@ impl Island {
             artwork: self.artwork.look(),
             text: self.text.look(),
             level: self.level.value().clamp(0.0, 1.0),
+            bubble: self.bubble(),
         }
     }
+
+    fn bubble(&self) -> Option<Bubble> {
+        let split = self.split.value();
+        if split <= 0.002 {
+            return None;
+        }
+        let right = (CANVAS_WIDTH + self.width.value()) / 2.0;
+        let apart = BUBBLE_RADIUS + BUBBLE_GAP;
+        let center_y = TOP_MARGIN + BUBBLE_RADIUS;
+        if self.reduced_motion {
+            let opacity = split.min(1.0);
+            return Some(Bubble {
+                center_x: right + apart,
+                center_y,
+                radius: BUBBLE_RADIUS,
+                goo: 0.0,
+                opacity,
+                content_opacity: opacity,
+            });
+        }
+        let size = BUBBLE_START_SIZE + (1.0 - BUBBLE_START_SIZE) * split.min(1.0);
+        let radius = BUBBLE_RADIUS * size;
+        // From just inside the right end of the main pill. It can't leave the
+        // canvas, even if the pill grows meanwhile.
+        let center_x = right - BUBBLE_RADIUS + (BUBBLE_RADIUS + apart) * split;
+        // The liquid appears early and lets go just before the end, so both
+        // shapes are exact when they stop.
+        let goo = GOO_BLUR * (split * 5.0).min(1.0) * (1.0 - smoothstep(0.85, 1.0, split));
+        Some(Bubble {
+            center_x: center_x.min(CANVAS_WIDTH - radius - 1.0),
+            center_y,
+            radius,
+            goo,
+            opacity: 1.0,
+            content_opacity: smoothstep(0.6, 1.0, split),
+        })
+    }
+}
+
+/// 0 up to `from`, 1 after `to`, and a smooth ramp in between.
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[cfg(test)]
@@ -730,6 +833,78 @@ mod tests {
         assert_eq!(frame.level, 0.8);
         let shape = (frame.width, frame.height, frame.radius);
         assert_eq!(shape, State::Compact.shape());
+    }
+
+    #[test]
+    fn splits_and_merges_without_touching_the_song() {
+        let mut island = Island::default();
+        let mut now = Instant::now();
+        island.set_state(State::Compact, now);
+        now = settle(&mut island, now);
+        let compact = island.frame();
+        assert_eq!(compact.bubble, None);
+
+        let mut goo: f32 = 0.0;
+        for state in [State::Split, State::Compact] {
+            island.set_state(state, now);
+            while island.tick(0.007, now) {
+                now += Duration::from_millis(7);
+                let frame = island.frame();
+                let same = Frame {
+                    bubble: None,
+                    wave: compact.wave,
+                    ..frame
+                };
+                assert_eq!(same, compact);
+                let (left, top, right, bottom) = frame.bounds();
+                assert!(left >= 0.0 && top >= 0.0);
+                assert!(right <= CANVAS_WIDTH && bottom <= CANVAS_HEIGHT);
+                goo = goo.max(frame.bubble.map_or(0.0, |bubble| bubble.goo));
+            }
+            if state == State::Split {
+                let bubble = island.frame().bubble.unwrap();
+                assert_eq!((bubble.goo, bubble.content_opacity), (0.0, 1.0));
+                let main_edge = compact.center_x + compact.width / 2.0;
+                let gap = bubble.center_x - bubble.radius - main_edge;
+                assert!((gap - BUBBLE_GAP).abs() < 0.01, "{gap}");
+            }
+        }
+        assert!(goo > GOO_BLUR * 0.9, "never looked liquid: {goo}");
+        assert_eq!(island.frame(), compact);
+    }
+
+    #[test]
+    fn expanding_while_split_stays_inside_the_canvas() {
+        let mut island = Island::default();
+        let mut now = Instant::now();
+        island.set_state(State::Split, now);
+        now = settle(&mut island, now);
+        island.set_state(State::Expanded, now);
+        while island.tick(0.007, now) {
+            now += Duration::from_millis(7);
+            if let Some(bubble) = island.frame().bubble {
+                assert!(bubble.center_x + bubble.radius <= CANVAS_WIDTH);
+            }
+        }
+        assert_eq!(island.frame().bubble, None);
+    }
+
+    #[test]
+    fn reduced_motion_fades_the_bubble_in_place() {
+        let mut island = Island::default();
+        island.set_reduced_motion(true);
+        let mut now = Instant::now();
+        island.set_state(State::Split, now);
+        let mut positions = Vec::new();
+        while island.tick(0.007, now) {
+            now += Duration::from_millis(7);
+            if let Some(bubble) = island.frame().bubble {
+                assert_eq!(bubble.goo, 0.0);
+                positions.push(bubble.center_x);
+            }
+        }
+        assert!(positions.iter().all(|x| *x == positions[0]));
+        assert_eq!(island.frame().bubble.unwrap().opacity, 1.0);
     }
 
     #[test]

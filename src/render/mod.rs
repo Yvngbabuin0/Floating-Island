@@ -13,19 +13,22 @@ use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
     D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
-    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
-    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
-    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
-    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_PROPERTY_TYPE_FLOAT, D2D1_ROUNDED_RECT,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Brush, ID2D1CommandList, ID2D1Device, ID2D1DeviceContext,
-    ID2D1Effect, ID2D1Factory1, ID2D1Geometry, ID2D1PathGeometry1, ID2D1SolidColorBrush,
+    CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1,
+    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
+    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT,
+    D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
+    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+    D2D1_PROPERTY_TYPE_BOOL, D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_MATRIX_5X4,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap1, ID2D1BitmapBrush1,
+    ID2D1Brush, ID2D1CommandList, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
+    ID2D1Geometry, ID2D1PathGeometry1, ID2D1SolidColorBrush, ID2D1StrokeStyle1,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -45,7 +48,9 @@ use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::island::swap::Look;
-use crate::island::{Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame};
+use crate::island::{
+    Bubble, Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame,
+};
 use crate::widgets::Level;
 use crate::widgets::artwork::{ARTWORK_SIZE, Artwork};
 use crate::widgets::media::Controls;
@@ -54,6 +59,11 @@ use text::Text;
 
 /// Below this blur radius the content is drawn without the blur effect.
 const MIN_BLUR: f32 = 0.05;
+/// Below this blur radius the two bubbles are drawn as plain shapes.
+const MIN_GOO: f32 = 0.3;
+/// Opacity where the liquid's edge is. Under 0.5 the neck lasts longer, but
+/// the shapes swell a little.
+const GOO_THRESHOLD: f32 = 0.4;
 /// Below this opacity the content is not drawn at all.
 const MIN_OPACITY: f32 = 0.002;
 
@@ -97,6 +107,10 @@ pub struct Renderer {
     /// its own effect because all are used in the same frame.
     artwork_blur: ID2D1Effect,
     text_blur: ID2D1Effect,
+    /// The liquid between the two bubbles: a blur followed by a threshold.
+    goo_blur: ID2D1Effect,
+    goo_threshold: ID2D1Effect,
+    round_ends: ID2D1StrokeStyle1,
     /// Album art of the current song.
     artwork: Option<ID2D1BitmapBrush1>,
     text: Text,
@@ -128,6 +142,23 @@ impl Renderer {
             let artwork_blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
             let text_blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
 
+            let goo_blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            let goo_threshold = dc.CreateEffect(&CLSID_D2D1ColorMatrix)?;
+            goo_threshold.SetInput(0, &goo_blur.GetOutput()?, true);
+            goo_threshold.SetValue(
+                D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT.0 as u32,
+                D2D1_PROPERTY_TYPE_BOOL,
+                &1i32.to_le_bytes(),
+            )?;
+            let round_ends = factory.CreateStrokeStyle(
+                &D2D1_STROKE_STYLE_PROPERTIES1 {
+                    startCap: D2D1_CAP_STYLE_ROUND,
+                    endCap: D2D1_CAP_STYLE_ROUND,
+                    ..Default::default()
+                },
+                None,
+            )?;
+
             let dpi = dpi as f32;
             let surface = create_surface(&dcomp, dpi)?;
             visual.SetContent(&surface)?;
@@ -145,6 +176,9 @@ impl Renderer {
                 blur,
                 artwork_blur,
                 text_blur,
+                goo_blur,
+                goo_threshold,
+                round_ends,
                 artwork: None,
                 text: Text::new()?,
                 dpi,
@@ -270,12 +304,26 @@ impl Renderer {
             let island = Matrix3x2::scale_around(frame.scale, frame.scale, center) * base;
 
             let shape = self.island_geometry(frame)?;
-            self.dc.SetTransform(&island);
-            self.brush.SetColor(&ISLAND_COLOR);
-            self.dc.FillGeometry(&shape, &self.brush, None);
+            match frame.bubble {
+                Some(bubble) if bubble.goo > MIN_GOO => {
+                    self.draw_liquid(&shape, &bubble, &island, &bitmap)?;
+                }
+                bubble => {
+                    self.dc.SetTransform(&island);
+                    self.brush.SetColor(&ISLAND_COLOR);
+                    self.dc.FillGeometry(&shape, &self.brush, None);
+                    if let Some(bubble) = bubble {
+                        self.bubble_shape(&bubble);
+                    }
+                }
+            }
 
             if frame.content != Content::None && frame.content_opacity > MIN_OPACITY {
                 self.draw_content(frame, media, &shape, island, center, &bitmap)?;
+            }
+            if let (Some(bubble), Some(level)) = (frame.bubble, media.level) {
+                self.dc.SetTransform(&island);
+                self.bubble_content(&bubble, &level, frame.level)?;
             }
 
             self.dc.SetTransform(&Matrix3x2::identity());
@@ -283,11 +331,136 @@ impl Renderer {
             self.dc.SetTarget(None);
             // Effects recorded in a command list still need their input when
             // the list is drawn, so this frame's lists are only let go here.
-            for blur in [&self.blur, &self.artwork_blur, &self.text_blur] {
-                blur.SetInput(0, None, false);
+            for effect in [
+                &self.blur,
+                &self.artwork_blur,
+                &self.text_blur,
+                &self.goo_blur,
+            ] {
+                effect.SetInput(0, None, false);
             }
             end
         }
+    }
+
+    /// Draws the main pill and the bubble joined like liquid: both are blurred
+    /// together, and a threshold on the opacity brings the sharp edge back.
+    /// Where the two blurs overlap, the opacity adds up and forms a neck.
+    fn draw_liquid(
+        &self,
+        shape: &ID2D1PathGeometry1,
+        bubble: &Bubble,
+        island: &Matrix3x2,
+        target: &ID2D1Bitmap1,
+    ) -> Result<()> {
+        // SAFETY: the context is between BeginDraw and EndDraw; the target is
+        // switched to the command list and restored before returning. The
+        // property values match their declared types.
+        unsafe {
+            let list = self.dc.CreateCommandList()?;
+            self.dc.SetTarget(&list);
+            self.dc.SetTransform(&Matrix3x2::identity());
+            self.brush.SetColor(&ISLAND_COLOR);
+            self.dc.FillGeometry(shape, &self.brush, None);
+            self.bubble_shape(bubble);
+            list.Close()?;
+            self.dc.SetTarget(target);
+
+            self.goo_blur.SetInput(0, &list, true);
+            self.goo_blur.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &bubble.goo.to_le_bytes(),
+            )?;
+            // The blurred edge rises by 1 / (goo * sqrt(2 pi)) per DIP. This
+            // gain makes it rise in one pixel, like an antialiased edge.
+            let gain = bubble.goo * std::f32::consts::TAU.sqrt() * self.dpi / 96.0;
+            // Rows are the inputs (R, G, B, A, 1) and columns the outputs
+            // (R, G, B, A). The island is black, so only the alpha matters.
+            let mut matrix = [0.0f32; 20];
+            matrix[3 * 4 + 3] = gain;
+            matrix[4 * 4 + 3] = 0.5 - gain * GOO_THRESHOLD;
+            let bytes: Vec<u8> = matrix.iter().flat_map(|v| v.to_le_bytes()).collect();
+            self.goo_threshold.SetValue(
+                D2D1_COLORMATRIX_PROP_COLOR_MATRIX.0 as u32,
+                D2D1_PROPERTY_TYPE_MATRIX_5X4,
+                &bytes,
+            )?;
+            self.dc.SetTransform(island);
+            self.dc.DrawImage(
+                &self.goo_threshold.GetOutput()?,
+                None,
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
+            Ok(())
+        }
+    }
+
+    fn bubble_shape(&self, bubble: &Bubble) {
+        let color = D2D1_COLOR_F {
+            a: bubble.opacity,
+            ..ISLAND_COLOR
+        };
+        self.ellipse(bubble.center_x, bubble.center_y, bubble.radius, color);
+    }
+
+    /// The level's icon inside a ring that fills up clockwise from the top.
+    fn bubble_content(&self, bubble: &Bubble, level: &Level, position: f32) -> Result<()> {
+        const WIDTH: f32 = 2.5;
+        if bubble.content_opacity <= MIN_OPACITY {
+            return Ok(());
+        }
+        let fade = |color| D2D1_COLOR_F {
+            a: bubble.content_opacity,
+            ..color
+        };
+        let (icon, ink) = level_look(level);
+        let (x, y) = (bubble.center_x, bubble.center_y);
+        self.text
+            .draw_centered_icon(&self.dc, &self.brush, icon, fade(ink), x, y);
+
+        let radius = bubble.radius - 4.5;
+        let circle = D2D1_ELLIPSE {
+            point: Vector2::new(x, y),
+            radiusX: radius,
+            radiusY: radius,
+        };
+        // SAFETY: the sink is used only between Open and Close; the context is
+        // drawing.
+        unsafe {
+            self.brush.SetColor(&fade(gray(0.22)));
+            self.dc.DrawEllipse(&circle, &self.brush, WIDTH, None);
+            self.brush.SetColor(&fade(ink));
+            if position >= 0.999 {
+                self.dc.DrawEllipse(&circle, &self.brush, WIDTH, None);
+            } else if position > 0.001 {
+                let (sin, cos) = (std::f32::consts::TAU * position).sin_cos();
+                let path = self.factory.CreatePathGeometry()?;
+                let sink = path.Open()?;
+                sink.BeginFigure(Vector2::new(x, y - radius), D2D1_FIGURE_BEGIN_HOLLOW);
+                sink.AddArc(&D2D1_ARC_SEGMENT {
+                    point: Vector2::new(x + radius * sin, y - radius * cos),
+                    size: D2D_SIZE_F {
+                        width: radius,
+                        height: radius,
+                    },
+                    rotationAngle: 0.0,
+                    sweepDirection: D2D1_SWEEP_DIRECTION_CLOCKWISE,
+                    arcSize: if position > 0.5 {
+                        D2D1_ARC_SIZE_LARGE
+                    } else {
+                        D2D1_ARC_SIZE_SMALL
+                    },
+                });
+                sink.EndFigure(D2D1_FIGURE_END_OPEN);
+                sink.Close()?;
+                self.dc
+                    .DrawGeometry(&path, &self.brush, WIDTH, &self.round_ends);
+            }
+        }
+        Ok(())
     }
 
     /// Draws the content into a command list, then composites it blurred,
@@ -499,20 +672,7 @@ impl Renderer {
         let Some(level) = level else {
             return;
         };
-        let silent = matches!(level, Level::Volume(volume) if volume.is_silent());
-        let icon = match (level, level.percent()) {
-            (Level::Brightness(_), _) => text::ICON_BRIGHTNESS,
-            (Level::Battery(battery), percent) => text::battery_icon(percent, battery.plugged),
-            _ if silent => text::ICON_MUTED,
-            (_, 0..=33) => text::ICON_VOLUME_LOW,
-            (_, 34..=66) => text::ICON_VOLUME_MEDIUM,
-            _ => text::ICON_VOLUME_HIGH,
-        };
-        let ink = match level {
-            Level::Battery(battery) if battery.plugged => GREEN,
-            Level::Battery(battery) if battery.is_low() => RED,
-            _ => gray(if silent { 0.55 } else { 1.0 }),
-        };
+        let (icon, ink) = level_look(&level);
         self.text
             .draw_icon(&self.dc, &self.brush, icon, ink, left, y);
         let percent = level.percent().to_string();
@@ -702,6 +862,29 @@ impl Renderer {
             sink.EndFigure(D2D1_FIGURE_END_CLOSED);
             sink.Close()?;
             Ok(path)
+        }
+    }
+}
+
+/// Icon and color of a level.
+fn level_look(level: &Level) -> (&'static str, D2D1_COLOR_F) {
+    let white = gray(1.0);
+    match level {
+        Level::Volume(volume) if volume.is_silent() => (text::ICON_MUTED, gray(0.55)),
+        Level::Volume(volume) => match volume.percent() {
+            0..=33 => (text::ICON_VOLUME_LOW, white),
+            34..=66 => (text::ICON_VOLUME_MEDIUM, white),
+            _ => (text::ICON_VOLUME_HIGH, white),
+        },
+        Level::Brightness(_) => (text::ICON_BRIGHTNESS, white),
+        Level::Battery(battery) => {
+            let icon = text::battery_icon(battery.percent, battery.plugged);
+            let ink = match battery {
+                _ if battery.plugged => GREEN,
+                _ if battery.is_low() => RED,
+                _ => white,
+            };
+            (icon, ink)
         }
     }
 }

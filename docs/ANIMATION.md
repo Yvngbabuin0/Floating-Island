@@ -68,6 +68,11 @@ the GPU with Direct2D effects:
 2. Apply `GaussianBlur`.
 3. Apply `ColorMatrix` with an alpha threshold to get sharp edges back.
 
+The blur goes from 0 up to 6 px and back to 0 just before the bubble stops, so
+both shapes are exact at rest and the effect costs nothing then. The threshold
+is 0.4 instead of 0.5: the neck lasts longer, and the shapes swell about 1 px.
+With reduced motion the bubble fades in place.
+
 ## 5. Micro-interactions
 
 | Interaction | Effect |
@@ -112,6 +117,7 @@ All values live in `src/island/mod.rs` and `src/anim/mod.rs`.
 | Idle | 126 × 36 | 18 (pill) |
 | Compact (hover) | 240 × 40 | 20 (pill) |
 | Level (volume, brightness, battery) | 240 × 40 | 20 (pill) |
+| Split | 240 × 40, and a 40 px bubble 8 px to the right | 20 |
 | Expanded (click) | 400 × 180 | 44, smoothing 0.6 |
 
 | Transition | Value |

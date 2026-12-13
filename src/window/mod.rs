@@ -148,7 +148,7 @@ struct App {
     battery: Option<Battery>,
     /// The last change of the volume or the brightness, or press of a volume key.
     reported: Option<Report>,
-    /// What the pill shows in [`State::Level`].
+    /// What [`State::Level`] and [`State::Split`] show.
     level: Option<Level>,
     /// `None` when the Windows volume popup isn't being hidden.
     popup: Option<Popup>,
@@ -508,9 +508,19 @@ impl App {
     /// Where the island goes without the pointer.
     fn resting_state(&self) -> State {
         if self.level_shown {
-            State::Level
+            self.level_state()
         } else {
             self.rest
+        }
+    }
+
+    /// How a level is shown: next to the song if there is one, or else in the
+    /// main pill.
+    fn level_state(&self) -> State {
+        if self.song.is_some() && self.rest == State::Compact {
+            State::Split
+        } else {
+            State::Level
         }
     }
 
@@ -689,7 +699,7 @@ impl App {
         }
     }
 
-    /// Shows a level in the pill for a moment.
+    /// Shows a level for a moment. The newest one replaces the previous.
     fn show_level(&mut self, report: Report) {
         let is_battery = matches!(report.to, Level::Battery(_));
         // Windows has no popup for the battery: an open one is about
@@ -710,13 +720,13 @@ impl App {
             let shown_ms = if is_battery { BATTERY_MS } else { LEVEL_MS };
             SetTimer(Some(self.hwnd), TIMER_LEVEL, shown_ms, None);
         }
-        self.set_state(State::Level);
+        self.set_state(self.level_state());
         self.start_animating();
     }
 
     fn on_level_over(&mut self) {
         self.level_shown = false;
-        if self.island.state() == State::Level {
+        if matches!(self.island.state(), State::Level | State::Split) {
             let next = if self.tracking_mouse {
                 State::Compact
             } else {
