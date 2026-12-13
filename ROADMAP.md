@@ -72,7 +72,7 @@ Only the pill and its motion. No real data.
 
 - [x] Performance pass against the budgets in ARCHITECTURE.md
 - [x] Installer and versioning scheme
-- [ ] User-facing README with screenshots
+- [x] User-facing README with screenshots
 
 ## Later (post v1)
 

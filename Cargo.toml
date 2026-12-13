@@ -5,6 +5,7 @@ edition = "2024"
 rust-version = "1.88"
 description = "A lightweight, Apple-style dynamic island for Windows 11"
 repository = "https://github.com/Yvngbabuin0/Floating-Island"
+license = "MIT"
 publish = false
 
 [dependencies]

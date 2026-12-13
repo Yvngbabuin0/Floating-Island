@@ -2,80 +2,90 @@
 
 A lightweight, Apple-style "Dynamic Island" for Windows 11, written in Rust.
 
-It sits at the top center of the screen, expands on hover and click with fluid
-spring animations, and gets out of the way when you play: it hides
-automatically in fullscreen games so it never costs you frames.
+![The island expanding to show a song, then splitting in two to show the volume](docs/images/demo.webp)
 
-> **Status:** M1, animation prototype. See the [roadmap](ROADMAP.md).
+It sits at the top center of the screen, shows what is playing, and replaces
+the Windows volume popup. It uses no CPU at rest and hides while you play in
+fullscreen.
 
-## Goals
+## What it shows
 
-- **Low impact.** 0% CPU at idle, no render loop unless something is animating,
-  and auto-hide in fullscreen apps and games. The RAM budget is relaxed
-  (under 500 MB is fine, never over 1 GB), but CPU and GPU time are what we
-  optimize.
-- **Apple-quality motion.** Interruptible spring physics, continuous
-  (squircle) corners, staggered content transitions and a "gooey" split
-  effect.
-- **Native.** Rust + Win32/WinRT through `windows-rs`, with DirectComposition
-  and Direct2D. No web view and no .NET runtime.
-
-## v1 features
-
-- Media: album art, playback controls and a simple waveform
-- Volume and brightness (replaces the Windows OSD)
-- Battery
-- Gaming mode (auto-hide in fullscreen)
-
-## Documentation
-
-| Document | What it covers |
+| | |
 |---|---|
-| [ROADMAP.md](ROADMAP.md) | Milestones and their exit criteria |
-| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Stack, performance rules and module layout |
-| [docs/ANIMATION.md](docs/ANIMATION.md) | How we reproduce Apple's motion |
-| [docs/DECISIONS.md](docs/DECISIONS.md) | Log of project decisions |
-| [CONTRIBUTING.md](CONTRIBUTING.md) | Branches, commits and pull requests |
+| ![Small island with the album art and a waveform](docs/images/compact.png) | **Music** from Spotify, browsers and other media apps. |
+| ![Expanded island with the song, its progress and the playback buttons](docs/images/expanded.png) | **Playback controls**: previous, pause and next, with the progress of the song. |
+| ![Island split in two, with the volume in the second bubble](docs/images/split.png) | **Volume**, in its own bubble while music plays. |
 
-## Requirements
+Also:
 
-- Windows 11 (build 22000 or later)
-- Rust stable, MSVC toolchain (`x86_64-pc-windows-msvc`)
+- **Brightness**, when you press its keys on a laptop.
+- **Battery**, when you connect or remove the charger, and at 20% and 10%.
+- **Gaming mode**: it hides while a fullscreen app or game is in front.
 
-## Running
+## Install
 
-```bash
-cargo run
-```
+You need a 64-bit PC with Windows 11.
 
-Debug builds open a console with logs and enable the debug hotkeys described
-in [docs/ANIMATION.md](docs/ANIMATION.md#debug-controls-debug-builds).
-The island adds a pill icon to the notification area (Windows 11 puts new
-icons under the "Show hidden icons" arrow; drag it to the taskbar to keep it
-visible). Click it for **Open config**, **Start with Windows** and **Quit**.
-**Ctrl+Alt+Q** also quits.
+1. Download `FloatingIsland-<version>-setup.exe` from
+   [Releases](https://github.com/Yvngbabuin0/Floating-Island/releases).
+2. Run it. It doesn't ask for administrator rights.
 
-**Start with Windows** is off by default. It adds the island to the per-user
-`Run` registry key, so it also shows up in Windows' Startup apps page
-(Settings > Apps > Startup, or Task Manager), and the menu's tick follows
-what you set there.
+The installer isn't signed, so Windows may show a "Windows protected your PC"
+warning. To continue, choose **More info** and then **Run anyway**.
 
-## Configuration
+To update, run the new installer: it closes the island and keeps your
+settings. To uninstall, use Settings > Apps > Installed apps. Your settings
+stay in `%APPDATA%\FloatingIsland`; delete that folder to remove them too.
 
-On first run the island creates `%APPDATA%\FloatingIsland\config.toml` with
-every option, its default and a comment explaining it (see
-[src/config/default.toml](src/config/default.toml)):
+## Use
+
+- **Click** the island to expand it, and click it again or move the pointer
+  away to shrink it.
+- **Next to the clock** there is a pill icon, maybe under the "Show
+  hidden icons" arrow. Its menu has **Open config**, **Start with Windows** and
+  **Quit**.
+- **Ctrl+Alt+Q** also quits.
+
+## Settings
+
+**Open config** in the icon's menu opens the settings file. Save it, then quit
+and open the island again to apply the changes.
 
 | Section | Key | Default | What it does |
 |---|---|---|---|
-| `position` | `offset_x`, `offset_y` | `0`, `0` | Moves the island from the top center, in DIPs |
-| `animation` | `expand`, `collapse` | `"snappy"`, `"smooth"` | Spring preset: `smooth`, `snappy` or `bouncy` |
-| `behavior` | `collapse_delay_ms` | `250` | Wait before collapsing after the pointer leaves |
+| `position` | `offset_x`, `offset_y` | `0`, `0` | Moves the island from the top center of the main monitor |
+| `animation` | `expand`, `collapse` | `"snappy"`, `"smooth"` | Movement: `"smooth"`, `"snappy"` or `"bouncy"` |
+| `behavior` | `collapse_delay_ms` | `250` | Wait before shrinking when the pointer leaves |
 | `features` | `gaming_mode` | `true` | Hide in fullscreen apps and games |
-| `features` | `media` | `true` | Follow what is playing in Spotify, browsers and other media apps |
+| `features` | `media` | `true` | Show what is playing |
+| `features` | `volume` | `true` | Show the volume when it changes |
+| `features` | `brightness` | `true` | Show the brightness when it changes (laptops) |
+| `features` | `battery` | `true` | Show battery events |
+| `features` | `hide_windows_popup` | `true` | Hide the Windows popup for what the island shows instead |
 
-**Open config** in the tray menu opens the file in the app registered for
-`.toml` files, or in Notepad. Changes apply on the next start. Missing keys keep their default. If the file
-has a mistake (a misspelled key, an unknown preset, a wrong type), the island
-logs where it is and runs with the defaults, without changing the file. To use
-another file, set `FLOATING_ISLAND_CONFIG` to its path.
+A key you leave out keeps its default. If the file has a mistake, the island
+runs with all the defaults and doesn't touch the file.
+
+## Known limits
+
+- It only appears on the main monitor.
+- It doesn't show the brightness of external monitors.
+- Brightness and battery haven't been tried on a real laptop yet. If something
+  fails, please [open an issue](https://github.com/Yvngbabuin0/Floating-Island/issues).
+
+## Development
+
+It uses Win32, WinRT, DirectComposition and Direct2D through `windows-rs`,
+with no web view and no .NET.
+
+| Document | What it covers |
+|---|---|
+| [CONTRIBUTING.md](CONTRIBUTING.md) | Building, branches, commits and releases |
+| [ROADMAP.md](ROADMAP.md) | Milestones |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Stack, performance rules and modules |
+| [docs/ANIMATION.md](docs/ANIMATION.md) | How the motion works |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Log of decisions |
+
+## License
+
+[MIT](LICENSE). Not affiliated with Apple or Microsoft.
