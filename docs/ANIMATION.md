@@ -79,7 +79,8 @@ the GPU with Direct2D effects:
 - The frame loop exists **only while a spring is moving**.
 - The media waveform is the exception: it moves as long as music plays, so a
   30 fps timer drives it instead of the frame loop. It only runs while the
-  compact view is on screen and something is playing. It is decorative and
+  compact view is on screen and something is playing. The progress bar in the
+  expanded view uses the same timer at 4 fps. It is decorative and
   doesn't follow the sound.
 - If Windows animation effects are turned off (`SPI_GETCLIENTAREAANIMATION`,
   Settings > Accessibility > Visual effects), we replace springs with short

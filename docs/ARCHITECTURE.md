@@ -40,6 +40,7 @@
 |---|---|
 | Hover | Expands to the compact preview of the active activity |
 | Click | Expands to the full view with controls |
+| Click on a control | Previous, play/pause or next. Releasing elsewhere cancels it |
 | Mouse leaves / click outside | Collapses back |
 
 ## Performance rules
