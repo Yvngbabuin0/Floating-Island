@@ -28,6 +28,22 @@ const REDUCED_FADE: SpringConfig = SpringConfig {
     stiffness: 986.96, // SpringConfig::new(0.2, 0.0)
     damping: 62.83,
 };
+/// Bars in the waveform, and their height range in DIPs.
+pub const WAVE_BARS: usize = 4;
+const WAVE_MIN: f32 = 3.0;
+const WAVE_MAX: f32 = 17.0;
+/// The waveform repeats after this many seconds, with no visible jump: every
+/// bar completes a whole number of cycles in it.
+const WAVE_PERIOD: f32 = 20.0;
+/// Two sines per bar: (cycles per period, phase).
+const WAVE_SINES: [[(f32, f32); 2]; WAVE_BARS] = [
+    [(23.0, 0.0), (41.0, 1.3)],
+    [(31.0, 2.1), (53.0, 0.4)],
+    [(27.0, 4.0), (47.0, 2.9)],
+    [(19.0, 5.2), (37.0, 3.6)],
+];
+/// Longest waveform step; avoids a jump after it was stopped.
+const WAVE_MAX_STEP: f32 = 0.1;
 /// Incoming content starts at this scale and blur.
 const CONTENT_START_SCALE: f32 = 0.92;
 const CONTENT_START_BLUR: f32 = 8.0;
@@ -87,6 +103,8 @@ pub struct Frame {
     pub content_opacity: f32,
     pub content_scale: f32,
     pub content_blur: f32,
+    /// Height of each waveform bar.
+    pub wave: [f32; WAVE_BARS],
 }
 
 impl Frame {
@@ -120,6 +138,12 @@ pub struct Island {
     collapse: SpringConfig,
     /// Windows' animation effects are off: fade instead of moving.
     reduced_motion: bool,
+    playing: bool,
+    /// How tall the waveform is: 0 is flat (paused), 1 is full.
+    wave_level: Animated,
+    /// Position in the waveform, in seconds, and when it last moved.
+    wave_time: f32,
+    wave_moved: Option<Instant>,
 }
 
 impl Default for Island {
@@ -146,6 +170,10 @@ impl Island {
             content_opacity: Animated::new(0.0, 0.002),
             content_scale: Animated::new(1.0, 0.0005),
             content_blur: Animated::new(0.0, 0.02),
+            playing: false,
+            wave_level: Animated::new(0.0, 0.002),
+            wave_time: 0.0,
+            wave_moved: None,
         }
     }
 
@@ -161,7 +189,51 @@ impl Island {
             self.press.set(1.0);
             self.content_scale.set(1.0);
             self.content_blur.set(0.0);
+            self.wave_level.set(if self.playing { 1.0 } else { 0.0 });
         }
+    }
+
+    /// Raises the waveform while something plays and flattens it otherwise.
+    /// Returns `true` if anything changed.
+    pub fn set_playing(&mut self, playing: bool, now: Instant) -> bool {
+        if playing == self.playing {
+            return false;
+        }
+        self.playing = playing;
+        let level = if playing { 1.0 } else { 0.0 };
+        if self.reduced_motion {
+            self.wave_level.set(level);
+        } else {
+            self.wave_level
+                .animate_to(level, SpringConfig::smooth(), now, Duration::ZERO);
+        }
+        true
+    }
+
+    /// Whether the waveform is on screen and moving, so it needs frames even
+    /// when every spring has settled.
+    pub fn wave_is_moving(&self) -> bool {
+        self.playing && !self.reduced_motion && self.state == State::Compact
+    }
+
+    /// Moves the waveform forward to `now`.
+    pub fn advance_wave(&mut self, now: Instant) {
+        if let Some(last) = self.wave_moved
+            && !self.reduced_motion
+        {
+            let dt = (now - last).as_secs_f32().min(WAVE_MAX_STEP);
+            self.wave_time = (self.wave_time + dt) % WAVE_PERIOD;
+        }
+        self.wave_moved = Some(now);
+    }
+
+    fn wave(&self) -> [f32; WAVE_BARS] {
+        let turn = std::f32::consts::TAU * self.wave_time / WAVE_PERIOD;
+        let level = self.wave_level.value().clamp(0.0, 1.0);
+        WAVE_SINES.map(|[(slow, a), (fast, b)]| {
+            let height = 0.5 + 0.3 * (slow * turn + a).sin() + 0.2 * (fast * turn + b).sin();
+            WAVE_MIN + (WAVE_MAX - WAVE_MIN) * height * level
+        })
     }
 
     pub fn state(&self) -> State {
@@ -218,6 +290,7 @@ impl Island {
 
     /// Advances every spring. Returns `true` while anything is still moving.
     pub fn tick(&mut self, dt: f32, now: Instant) -> bool {
+        self.advance_wave(now);
         let mut moving = false;
         if let Some((content, at)) = self.pending_content
             && now >= at
@@ -256,6 +329,7 @@ impl Island {
             &mut self.content_opacity,
             &mut self.content_scale,
             &mut self.content_blur,
+            &mut self.wave_level,
         ] {
             moving |= value.tick(dt, now);
         }
@@ -292,6 +366,7 @@ impl Island {
             content_opacity: self.content_opacity.value().clamp(0.0, 1.0),
             content_scale: self.content_scale.value(),
             content_blur: self.content_blur.value().max(0.0),
+            wave: self.wave(),
         }
     }
 }
@@ -423,6 +498,66 @@ mod tests {
         let preset = SpringConfig::new(0.2, 0.0);
         assert!((REDUCED_FADE.stiffness - preset.stiffness).abs() < 0.01);
         assert!((REDUCED_FADE.damping - preset.damping).abs() < 0.01);
+    }
+
+    #[test]
+    fn wave_moves_only_while_playing_in_compact() {
+        let mut island = Island::default();
+        let mut now = Instant::now();
+        assert_eq!(island.frame().wave, [WAVE_MIN; WAVE_BARS]);
+        island.set_playing(true, now);
+        assert!(!island.wave_is_moving());
+        island.set_state(State::Compact, now);
+        assert!(island.wave_is_moving());
+
+        let dt = Duration::from_millis(7);
+        while island.tick(dt.as_secs_f32(), now) {
+            now += dt;
+        }
+        // Springs have settled; the waveform still moves, within its range.
+        let before = island.frame().wave;
+        for _ in 0..2000 {
+            now += Duration::from_millis(33);
+            island.advance_wave(now);
+            for height in island.frame().wave {
+                assert!((WAVE_MIN..=WAVE_MAX).contains(&height), "{height}");
+            }
+        }
+        assert_ne!(before, island.frame().wave);
+
+        // Pausing flattens it, and nothing moves afterwards.
+        island.set_playing(false, now);
+        assert!(!island.wave_is_moving());
+        while island.tick(dt.as_secs_f32(), now) {
+            now += dt;
+        }
+        assert_eq!(island.frame().wave, [WAVE_MIN; WAVE_BARS]);
+    }
+
+    #[test]
+    fn wave_repeats_without_a_jump() {
+        let mut island = Island::default();
+        island.wave_level.set(1.0);
+        let start = island.wave();
+        island.wave_time = WAVE_PERIOD;
+        for (a, b) in start.iter().zip(island.wave()) {
+            assert!((a - b).abs() < 0.01, "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn reduced_motion_keeps_the_wave_still() {
+        let mut island = Island::default();
+        island.set_reduced_motion(true);
+        let now = Instant::now();
+        island.set_state(State::Compact, now);
+        island.set_playing(true, now);
+        assert!(!island.wave_is_moving());
+        let before = island.frame().wave;
+        assert_ne!(before, [WAVE_MIN; WAVE_BARS]);
+        island.advance_wave(now);
+        island.advance_wave(now + Duration::from_millis(50));
+        assert_eq!(before, island.frame().wave);
     }
 
     #[test]

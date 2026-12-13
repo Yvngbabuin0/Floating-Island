@@ -49,7 +49,8 @@ written justification.
    `GetMessage`. There is no render loop.
 2. **Render only while animating.** A frame loop runs only while at least one
    spring is in motion, paced by `DCompositionWaitForCompositorClock`. It stops
-   as soon as every spring settles.
+   as soon as every spring settles. The media waveform uses a 30 fps timer
+   instead, only while it is visible and something is playing.
 3. **No polling.** Use OS callbacks (Core Audio, media sessions, power
    notifications). If polling cannot be avoided, run it at 1 Hz or slower and
    pause it in gaming mode.

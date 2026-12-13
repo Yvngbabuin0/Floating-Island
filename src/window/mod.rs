@@ -41,13 +41,23 @@ use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
     reduced_motion,
 };
-use crate::widgets::media::{MediaWatcher, WM_MEDIA};
+use crate::widgets::media::{MediaWatcher, NowPlaying, WM_MEDIA};
 
 const TIMER_COLLAPSE: usize = 1;
 /// Games often switch to fullscreen a moment after they become the
 /// foreground window, so every check is repeated once after this delay.
 const GAMING_RECHECK_MS: u32 = 1000;
 const TIMER_GAMING_RECHECK: usize = 2;
+/// Frame interval for the waveform when nothing else moves. Its small bars
+/// look smooth at 30 fps, at a fraction of the cost of the full refresh rate.
+const WAVE_FRAME_MS: u32 = 33;
+const TIMER_WAVE: usize = 3;
+/// How long a paused song stays in view before the island shrinks.
+const PAUSED_LINGER_MS: u32 = 5000;
+/// Same when the player closes. Some report nothing for a moment between
+/// two songs, so shrinking at once would make the island flicker.
+const CLOSED_LINGER_MS: u32 = 1000;
+const TIMER_LINGER: usize = 4;
 /// `ABN_FULLSCREENAPP`: a fullscreen app opened or closed.
 const ABN_FULLSCREENAPP: usize = 2;
 /// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
@@ -88,6 +98,11 @@ struct App {
     _watcher: Option<FullscreenWatcher>,
     /// `None` when media is turned off in the config.
     media: Option<MediaWatcher>,
+    /// The song on screen. Outlives the player by [`CLOSED_LINGER_MS`].
+    song: Option<NowPlaying>,
+    /// Where the island goes without the pointer: Compact while music plays.
+    rest: State,
+    wave_timer: bool,
     tray: tray::Tray,
     config: Config,
     /// Windows' animation effects are off: the island fades instead of moving.
@@ -155,6 +170,9 @@ pub fn run(config: Config) -> Result<()> {
         gaming: gaming.is_some(),
         _watcher: watcher,
         media,
+        song: None,
+        rest: State::Idle,
+        wave_timer: false,
         tray,
         config,
         reduced_motion: reduced,
@@ -223,6 +241,7 @@ impl App {
             eprintln!("[island] → {state:?}");
             self.start_animating();
         }
+        self.update_wave_timer();
     }
 
     fn set_pressed(&mut self, pressed: bool) {
@@ -280,6 +299,7 @@ impl App {
             match Renderer::new(self.hwnd, self.dpi) {
                 Ok(renderer) => {
                     self.renderer = renderer;
+                    self.upload_artwork();
                     let _ = self.renderer.draw(&frame);
                 }
                 Err(error) => eprintln!("[render] recreate failed: {error}"),
@@ -326,6 +346,7 @@ impl App {
         }
         self.reduced_motion = on;
         self.island.set_reduced_motion(on);
+        self.update_wave_timer();
         eprintln!("[motion] {}", if on { "reduced" } else { "full" });
         self.render();
     }
@@ -359,6 +380,7 @@ impl App {
             self.last_frame = None;
             self.tracking_mouse = false;
             self.region = None;
+            self.update_wave_timer();
             self.render();
         } else {
             eprintln!("[gaming] off: showing");
@@ -375,14 +397,109 @@ impl App {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
                 );
             }
+            // Back to the song from before; the media thread corrects it if
+            // something changed during the game.
+            self.show_media();
         }
     }
 
     /// The song, or whether it is playing, changed.
     fn on_media_changed(&mut self) {
-        match self.media.as_ref().and_then(MediaWatcher::now_playing) {
+        let song = self.media.as_ref().and_then(MediaWatcher::now_playing);
+        match &song {
+            Some(song) if song.artwork.is_some() => eprintln!("[media] {song} (with artwork)"),
             Some(song) => eprintln!("[media] {song}"),
             None => eprintln!("[media] nothing"),
+        }
+        // SAFETY: one-shot timer on our own window; harmless if it isn't set.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_LINGER);
+        }
+        let playing = song.as_ref().is_some_and(|song| song.playing);
+        if playing {
+            self.rest = State::Compact;
+        } else {
+            let delay = if song.is_some() {
+                PAUSED_LINGER_MS
+            } else {
+                CLOSED_LINGER_MS
+            };
+            // SAFETY: as above.
+            unsafe {
+                SetTimer(Some(self.hwnd), TIMER_LINGER, delay, None);
+            }
+        }
+        match (song, &mut self.song) {
+            (None, Some(old)) => old.playing = false,
+            (song, current) => *current = song,
+        }
+        self.upload_artwork();
+        self.show_media();
+    }
+
+    /// Nothing has played for a while: shrink, and forget a closed player.
+    fn on_linger_over(&mut self) {
+        self.rest = State::Idle;
+        if self
+            .media
+            .as_ref()
+            .and_then(MediaWatcher::now_playing)
+            .is_none()
+        {
+            self.song = None;
+            self.upload_artwork();
+        }
+        self.show_media();
+    }
+
+    fn upload_artwork(&mut self) {
+        let artwork = self.song.as_ref().and_then(|song| song.artwork.as_deref());
+        if let Err(error) = self.renderer.set_artwork(artwork) {
+            eprintln!("[render] artwork: {error}");
+        }
+    }
+
+    /// Brings the island in line with `song` and `rest`.
+    fn show_media(&mut self) {
+        if self.gaming {
+            return;
+        }
+        let playing = self.song.as_ref().is_some_and(|song| song.playing);
+        if self.island.set_playing(playing, Instant::now()) {
+            self.start_animating();
+        }
+        // The pointer decides while it is over the island.
+        if !self.tracking_mouse {
+            self.set_state(self.rest);
+        }
+        self.update_wave_timer();
+        if !self.animating {
+            self.render();
+        }
+    }
+
+    /// Runs the waveform timer only while the waveform is visible and moving.
+    fn update_wave_timer(&mut self) {
+        let wanted = !self.gaming && self.island.wave_is_moving();
+        if wanted == self.wave_timer {
+            return;
+        }
+        self.wave_timer = wanted;
+        // SAFETY: timer on our own window.
+        unsafe {
+            if wanted {
+                SetTimer(Some(self.hwnd), TIMER_WAVE, WAVE_FRAME_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.hwnd), TIMER_WAVE);
+            }
+        }
+    }
+
+    fn on_wave_timer(&mut self) {
+        // The frame loop already moves the waveform while springs animate.
+        if !self.animating && self.wave_timer {
+            self.island.advance_wave(Instant::now());
+            self.render();
         }
     }
 
@@ -486,7 +603,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
             }
             app.set_pressed(false);
-            app.set_state(State::Idle);
+            app.set_state(app.rest);
         }),
         WM_APPBAR if wparam.0 != ABN_FULLSCREENAPP => None,
         WM_APPBAR | WM_GAMING_CHECK => with_app(|app| {
@@ -504,6 +621,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             app.check_gaming();
         }),
         WM_MEDIA => with_app(App::on_media_changed),
+        WM_TIMER if wparam.0 == TIMER_WAVE => with_app(App::on_wave_timer),
+        WM_TIMER if wparam.0 == TIMER_LINGER => with_app(|app| {
+            // SAFETY: cancels our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_LINGER);
+            }
+            app.on_linger_over();
+        }),
         // The menu runs a modal loop, so it is shown without borrowing the app.
         tray::WM_TRAY if tray::opens_menu(lparam) => {
             match tray::show_menu(hwnd) {
