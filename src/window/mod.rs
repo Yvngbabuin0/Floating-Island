@@ -14,7 +14,7 @@ use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorCl
 use windows::Win32::Graphics::Dwm::{DWMWA_EXCLUDED_FROM_PEEK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
-    SetWindowRgn,
+    ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -24,13 +24,14 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-    HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA,
-    SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_DESTROY,
-    WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE,
-    WM_MOUSEMOVE, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
+    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow,
+    TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Result, w};
 
@@ -69,6 +70,8 @@ const PAUSED_LINGER_MS: u32 = 5000;
 /// two songs, so shrinking at once would make the island flicker.
 const CLOSED_LINGER_MS: u32 = 1000;
 const TIMER_LINGER: usize = 4;
+/// Room left around the target shape for springs that overshoot, in DIPs.
+const OVERSHOOT_MARGIN: f32 = 10.0;
 /// How long the volume stays in view after the last change.
 const LEVEL_MS: u32 = 1500;
 /// The battery isn't shown in answer to a key, so it takes longer to notice.
@@ -268,6 +271,22 @@ pub fn run(config: Config) -> Result<()> {
     Ok(())
 }
 
+fn contains(outer: &RECT, inner: &RECT) -> bool {
+    outer.left <= inner.left
+        && outer.top <= inner.top
+        && outer.right >= inner.right
+        && outer.bottom >= inner.bottom
+}
+
+fn union(a: &RECT, b: &RECT) -> RECT {
+    RECT {
+        left: a.left.min(b.left),
+        top: a.top.min(b.top),
+        right: a.right.max(b.right),
+        bottom: a.bottom.max(b.bottom),
+    }
+}
+
 fn message_loop() {
     let mut msg = MSG::default();
     loop {
@@ -403,17 +422,29 @@ impl App {
         self.update_region(&frame);
     }
 
-    /// Limits hit testing (and clipping) to the island's current bounds, so
-    /// clicks on the rest of the canvas reach the windows below.
+    /// Limits hit testing (and clipping) to the island's bounds, so clicks on
+    /// the rest of the canvas reach the windows below.
+    ///
+    /// Changing it is expensive, so while the island moves it only has to be
+    /// big enough: it grows at most once, to where the animation is heading.
+    /// [`App::hits_island`] covers the difference.
     fn update_region(&mut self, frame: &Frame) {
         let scale = self.dpi as f32 / 96.0;
-        let (l, t, r, b) = frame.bounds();
-        let rect = RECT {
-            left: (l * scale).floor() as i32,
-            top: (t * scale).floor() as i32,
-            right: (r * scale).ceil() as i32,
-            bottom: (b * scale).ceil() as i32,
+        let pixels = |(l, t, r, b): (f32, f32, f32, f32), margin: f32| RECT {
+            left: ((l - margin) * scale).floor() as i32,
+            top: ((t - margin) * scale).floor() as i32,
+            right: ((r + margin) * scale).ceil() as i32,
+            bottom: ((b + margin) * scale).ceil() as i32,
         };
+        let mut rect = pixels(frame.bounds(), 0.0);
+        if self.animating {
+            let fits = self.region.is_some_and(|region| contains(&region, &rect));
+            if fits {
+                return;
+            }
+            let target = pixels(self.island.target_bounds(), OVERSHOOT_MARGIN);
+            rect = union(&rect, &target);
+        }
         if self.region == Some(rect) {
             return;
         }
@@ -431,6 +462,23 @@ impl App {
             );
             SetWindowRgn(self.hwnd, Some(region), false);
         }
+    }
+
+    /// Whether a point of the screen is on the island, and not in the extra
+    /// room of the region during an animation.
+    fn hits_island(&self, lparam: LPARAM) -> bool {
+        let mut point = POINT {
+            x: i32::from(lparam.0 as i16),
+            y: i32::from((lparam.0 >> 16) as i16),
+        };
+        // SAFETY: converts a local point for our own window.
+        unsafe {
+            let _ = ScreenToClient(self.hwnd, &mut point);
+        }
+        let scale = self.dpi as f32 / 96.0;
+        let (x, y) = (point.x as f32 / scale, point.y as f32 / scale);
+        let (left, top, right, bottom) = self.island.frame().bounds();
+        (left..=right).contains(&x) && (top..=bottom).contains(&y)
     }
 
     /// Switches between springs and fades when Windows' animation effects
@@ -1008,6 +1056,11 @@ impl App {
 
 extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     let handled = match msg {
+        WM_NCHITTEST => {
+            let hit = with_app(|app| app.hits_island(lparam)).unwrap_or(true);
+            let code = if hit { HTCLIENT as i32 } else { HTTRANSPARENT };
+            return LRESULT(code as isize);
+        }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         WM_MOUSEMOVE => with_app(|app| {
             if !app.tracking_mouse {

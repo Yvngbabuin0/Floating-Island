@@ -199,6 +199,13 @@ view exists. Built on a desktop PC; not tried on a real battery yet.
 The main pill doesn't move to make room: it stays centered, and nothing in it
 shifts.
 
+## 2026-12-12 — The window region is loose while the island moves
+
+Setting the window region on every frame took a fifth of the animation's CPU.
+Now it is set about once per animation, big enough for the whole movement, and
+exactly when it stops. Meanwhile the extra room answers `HTTRANSPARENT`, so
+the pointer doesn't count as being over the island there.
+
 ## Pending
 
 - Versioning scheme and release process.
