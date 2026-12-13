@@ -54,6 +54,11 @@ impl SpringConfig {
     }
 }
 
+/// A spring this close to its target may still move at this many times
+/// `epsilon` per second. It is too slow to cover another visible distance, so
+/// waiting longer would only draw frames that look the same.
+const SETTLED_SPEED: f32 = 20.0;
+
 /// A single damped spring.
 #[derive(Clone, Copy, Debug)]
 pub struct Spring {
@@ -61,8 +66,8 @@ pub struct Spring {
     pub velocity: f32,
     pub target: f32,
     pub config: SpringConfig,
-    /// The spring is settled when both the distance to the target and the
-    /// velocity are below this value (in the property's own units).
+    /// The spring is settled when the distance to the target is below this
+    /// value (in the property's own units) and it has nearly stopped.
     pub epsilon: f32,
 }
 
@@ -78,7 +83,8 @@ impl Spring {
     }
 
     pub fn is_settled(&self) -> bool {
-        (self.target - self.value).abs() < self.epsilon && self.velocity.abs() < self.epsilon
+        (self.target - self.value).abs() < self.epsilon
+            && self.velocity.abs() < self.epsilon * SETTLED_SPEED
     }
 
     /// Advances the spring by `dt` seconds. Returns `true` while it is moving.
@@ -162,6 +168,32 @@ impl Animated {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stops_only_when_no_visible_distance_is_left() {
+        for config in [
+            SpringConfig::smooth(),
+            SpringConfig::snappy(),
+            SpringConfig::bouncy(),
+        ] {
+            let mut spring = Spring::new(0.0, 0.05);
+            spring.target = 400.0;
+            spring.config = config;
+            let mut before = spring;
+            while spring.step(1.0 / 144.0) {
+                before = spring;
+            }
+            // The last step jumps to the target. Without the jump, the spring
+            // would have stayed within a fraction of a pixel.
+            for _ in 0..500 {
+                before.value += before.velocity / 144.0;
+                before.velocity -= (before.config.stiffness * (before.value - 400.0)
+                    + before.config.damping * before.velocity)
+                    / 144.0;
+                assert!((before.value - 400.0).abs() < 0.2, "{}", before.value);
+            }
+        }
+    }
 
     fn run(spring: &mut Spring, seconds: f32) -> (f32, f32) {
         let dt = 1.0 / 144.0;

@@ -547,6 +547,15 @@ impl Island {
         }
     }
 
+    /// Like [`Frame::bounds`], for where the current animation is heading.
+    pub fn target_bounds(&self) -> (f32, f32, f32, f32) {
+        let (width, height, _) = self.state.shape();
+        let left = (CANVAS_WIDTH - width) / 2.0;
+        let bubble = (BUBBLE_GAP + 2.0 * BUBBLE_RADIUS) * self.state.split();
+        let right = left + width + bubble;
+        (left, TOP_MARGIN, right, TOP_MARGIN + height)
+    }
+
     fn bubble(&self) -> Option<Bubble> {
         let split = self.split.value();
         if split <= 0.002 {
@@ -871,6 +880,24 @@ mod tests {
         }
         assert!(goo > GOO_BLUR * 0.9, "never looked liquid: {goo}");
         assert_eq!(island.frame(), compact);
+    }
+
+    #[test]
+    fn target_bounds_match_where_the_animation_ends() {
+        let mut island = Island::default();
+        let mut now = Instant::now();
+        for state in [
+            State::Compact,
+            State::Split,
+            State::Expanded,
+            State::Level,
+            State::Idle,
+        ] {
+            island.set_state(state, now);
+            let target = island.target_bounds();
+            now = settle(&mut island, now);
+            assert_eq!(island.frame().bounds(), target, "{state:?}");
+        }
     }
 
     #[test]

@@ -70,6 +70,18 @@ written justification.
    | RAM | under 500 MB (hard limit 1 GB) |
    | Startup | under 200 ms to first frame |
 
+   Measured on 2026-12-12 in release, on a Ryzen 5 5600G at 165 Hz and 100%
+   scale, as a share of the whole CPU:
+
+   | Case | Result |
+   |---|---|
+   | At rest | 0.00% |
+   | Music playing, compact | 0.17% |
+   | Expanding and collapsing nonstop | 0.7–0.8% |
+   | Splitting and merging nonstop | 0.92% |
+   | RAM (working set) | 30–72 MB |
+   | Startup | 107–145 ms |
+
 ## Module layout
 
 ```

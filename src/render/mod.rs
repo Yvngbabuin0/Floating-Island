@@ -318,7 +318,12 @@ impl Renderer {
                 }
             }
 
-            if frame.content != Content::None && frame.content_opacity > MIN_OPACITY {
+            if content_at_rest(frame) {
+                self.dc.SetTransform(&island);
+                self.song_artwork(frame);
+                self.song_text(frame);
+                self.content_shapes(frame, media)?;
+            } else if frame.content != Content::None && frame.content_opacity > MIN_OPACITY {
                 self.draw_content(frame, media, &shape, island, center, &bitmap)?;
             }
             if let (Some(bubble), Some(level)) = (frame.bubble, media.level) {
@@ -864,6 +869,21 @@ impl Renderer {
             Ok(path)
         }
     }
+}
+
+/// Whether the content can be drawn straight onto the island: nothing fades,
+/// scales or blurs, and the shape is big enough to need no clipping.
+fn content_at_rest(frame: &Frame) -> bool {
+    let fits = match frame.content {
+        Content::None => false,
+        Content::Compact | Content::Level => frame.height <= 60.0,
+        Content::Expanded => frame.height >= 170.0 && frame.width >= 380.0,
+    };
+    fits && frame.content_opacity >= 1.0
+        && frame.content_scale == 1.0
+        && frame.content_blur <= MIN_BLUR
+        && frame.artwork == Look::REST
+        && frame.text == Look::REST
 }
 
 /// Icon and color of a level.
