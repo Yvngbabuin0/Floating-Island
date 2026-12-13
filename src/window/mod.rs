@@ -10,6 +10,7 @@ use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorClock;
+use windows::Win32::Graphics::Dwm::{DWMWA_EXCLUDED_FROM_PEEK, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
     SetWindowRgn,
@@ -30,7 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
     WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{Result, w};
+use windows::core::{BOOL, Result, w};
 
 mod tray;
 
@@ -130,6 +131,7 @@ thread_local! {
 /// Creates the window and runs the message loop until the app quits.
 pub fn run(config: Config) -> Result<()> {
     let hwnd = create_window()?;
+    stay_visible_in_peek(hwnd);
     // SAFETY: `hwnd` is the window we just created on this thread.
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
     let renderer = Renderer::new(hwnd, dpi)?;
@@ -724,6 +726,24 @@ fn create_window() -> Result<HWND> {
             Some(instance.into()),
             None,
         )
+    }
+}
+
+/// Hovering a taskbar preview makes Windows turn every other window to glass
+/// (Peek). Keeps the island on screen meanwhile.
+fn stay_visible_in_peek(hwnd: HWND) {
+    let exclude = BOOL(1);
+    // SAFETY: sets one BOOL attribute on our own window.
+    let result = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_EXCLUDED_FROM_PEEK,
+            (&raw const exclude).cast(),
+            size_of::<BOOL>() as u32,
+        )
+    };
+    if let Err(error) = result {
+        eprintln!("[window] could not opt out of Peek: {error}");
     }
 }
 
