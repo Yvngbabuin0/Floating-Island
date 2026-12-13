@@ -222,6 +222,7 @@ the pointer doesn't count as being over the island there.
 - Only one island runs per session. A named mutex tells the second one to exit.
 - The installer isn't signed, so SmartScreen may warn about it.
 
-## Pending
+## 2026-12-13 — MIT license
 
-- License.
+Anyone can use, change and share the code as long as they keep the copyright
+notice. GPL-3.0 was the alternative, to keep published changes open.

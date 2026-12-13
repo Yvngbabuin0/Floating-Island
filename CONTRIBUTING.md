@@ -3,6 +3,20 @@
 Thanks for helping build Floating Island. Read this before opening a pull
 request. Everything in this repository (code, docs, commits, PRs) is in English.
 
+## Building
+
+You need Windows 11 and Rust stable with the MSVC toolchain
+(`x86_64-pc-windows-msvc`).
+
+```powershell
+cargo run
+```
+
+Debug builds open a console with logs and enable the debug hotkeys in
+[docs/ANIMATION.md](docs/ANIMATION.md#debug-controls-debug-builds). Only one
+island runs at a time, so quit the installed one first. To use another config
+file, set `FLOATING_ISLAND_CONFIG` to its path.
+
 ## Branches
 
 | Branch | Purpose | How it changes |
