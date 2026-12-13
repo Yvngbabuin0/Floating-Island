@@ -7,7 +7,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::DirectComposition::DCompositionWaitForCompositorClock;
@@ -39,6 +39,7 @@ mod tray;
 use crate::config::{Config, Position};
 use crate::island::{Button, Frame, Island, State};
 use crate::render::{Renderer, View, canvas_pixels};
+use crate::system::osd::{Popup, WM_POPUP, volume_key_pressed};
 use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
     reduced_motion,
@@ -68,6 +69,11 @@ const TIMER_LINGER: usize = 4;
 /// How long the volume stays in view after the last change.
 const LEVEL_MS: u32 = 1500;
 const TIMER_LEVEL: usize = 5;
+/// How long after Windows shows its popup we decide what it is for, and how
+/// recent a volume report must be to belong to it.
+const POPUP_CHECK_MS: u32 = 120;
+const POPUP_VOLUME: Duration = Duration::from_millis(1000);
+const TIMER_POPUP: usize = 6;
 /// `ABN_FULLSCREENAPP`: a fullscreen app opened or closed.
 const ABN_FULLSCREENAPP: usize = 2;
 /// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
@@ -119,6 +125,10 @@ struct App {
     volume_watcher: Option<VolumeWatcher>,
     /// The last known volume; `None` without an audio output.
     volume: Option<Volume>,
+    /// When Windows last reported the volume, or a volume key was pressed.
+    volume_reported: Option<Instant>,
+    /// `None` when the Windows volume popup isn't being hidden.
+    popup: Option<Popup>,
     /// The volume changed less than [`LEVEL_MS`] ago.
     level_shown: bool,
     /// Interval of the running [`TIMER_MEDIA`], if any.
@@ -200,6 +210,8 @@ pub fn run(config: Config) -> Result<()> {
         rest: State::Idle,
         volume_watcher: None,
         volume: None,
+        volume_reported: None,
+        popup: None,
         level_shown: false,
         media_timer: None,
         hovered: None,
@@ -473,6 +485,7 @@ impl App {
     fn watch_volume(&mut self) {
         self.volume_watcher = None;
         self.volume = None;
+        self.popup = None;
         if self.gaming || !self.config.features.volume {
             return;
         }
@@ -480,10 +493,67 @@ impl App {
             Ok(watcher) => {
                 self.volume = watcher.volume();
                 self.volume_watcher = Some(watcher);
+                self.hide_windows_popup();
             }
             Err(error) => eprintln!("[volume] not available: {error}"),
         }
         self.place_level();
+    }
+
+    /// Hides the Windows volume popup while the island replaces it.
+    fn hide_windows_popup(&mut self) {
+        // Drop the old one first: it would bring the popup back.
+        self.popup = None;
+        if self.volume_watcher.is_some() && self.config.features.hide_windows_popup {
+            self.popup = Popup::new(self.hwnd);
+            if self.popup.is_none() {
+                eprintln!("[volume] can't hide the Windows popup");
+            }
+        }
+    }
+
+    /// Explorer showed or hid its popup.
+    fn on_popup(&mut self, window: HWND, shown: bool) {
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        // Also asked when it closes, to forget the keys pressed meanwhile.
+        let key_pressed = volume_key_pressed();
+        if !shown {
+            // Ready for the next one, if this one had to be seen.
+            popup.hide();
+            return;
+        }
+        popup.on_shown(window);
+        if key_pressed {
+            self.volume_reported = Some(Instant::now());
+        }
+        // SAFETY: one-shot timer on our own window.
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_POPUP, POPUP_CHECK_MS, None);
+        }
+    }
+
+    /// Decides whether the popup that just opened is about the volume. If not,
+    /// or if the island isn't showing the volume, it has to be seen.
+    fn check_popup(&mut self) {
+        let Some(popup) = &mut self.popup else {
+            return;
+        };
+        if !popup.is_shown() {
+            return;
+        }
+        let about_volume = self
+            .volume_reported
+            .is_some_and(|at| at.elapsed() < POPUP_VOLUME);
+        #[cfg(debug_assertions)]
+        eprintln!("[popup] shown, about the volume: {about_volume}");
+        if about_volume && self.island.state() != State::Expanded {
+            // The keys were pressed, even if the volume was at its limit.
+            self.show_level();
+        } else {
+            popup.reveal();
+        }
     }
 
     /// Another output became the default. Its volume is not a change.
@@ -501,8 +571,16 @@ impl App {
     }
 
     fn on_volume_changed(&mut self, volume: Volume) {
-        // Apps often set the volume or the mute to what it already was.
-        if self.volume_watcher.is_none() || self.volume == Some(volume) {
+        if self.volume_watcher.is_none() {
+            return;
+        }
+        self.volume_reported = Some(Instant::now());
+        // Forget the key behind this change: it isn't needed.
+        volume_key_pressed();
+        let popup_shown = self.popup.as_ref().is_some_and(Popup::is_shown);
+        // Apps often set the volume or the mute to what it already was. With
+        // the popup open, it was a key pressed at the limit.
+        if self.volume == Some(volume) && !popup_shown {
             return;
         }
         self.volume = Some(volume);
@@ -511,8 +589,17 @@ impl App {
         // The expanded view is in use: leave it alone.
         let show = !self.gaming && self.island.state() != State::Expanded;
         self.island.set_level(volume.level, show, Instant::now());
-        if !show {
-            return;
+        if show {
+            self.show_level();
+        } else if popup_shown && let Some(popup) = &mut self.popup {
+            popup.reveal();
+        }
+    }
+
+    /// Shows the volume in the pill for [`LEVEL_MS`].
+    fn show_level(&mut self) {
+        if let Some(popup) = &mut self.popup {
+            popup.hide();
         }
         self.level_shown = true;
         // SAFETY: one-shot timer on our own window; each change restarts it.
@@ -864,6 +951,14 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MEDIA => with_app(App::on_media_changed),
         WM_VOLUME => with_app(|app| app.on_volume_changed(Volume::from_message(wparam, lparam))),
         WM_VOLUME_DEVICE => with_app(App::on_volume_device_changed),
+        WM_POPUP => with_app(|app| app.on_popup(HWND(wparam.0 as _), lparam.0 != 0)),
+        WM_TIMER if wparam.0 == TIMER_POPUP => with_app(|app| {
+            // SAFETY: cancels our own timer.
+            unsafe {
+                let _ = KillTimer(Some(hwnd), TIMER_POPUP);
+            }
+            app.check_popup();
+        }),
         WM_TIMER if wparam.0 == TIMER_LEVEL => with_app(|app| {
             // SAFETY: cancels our own timer.
             unsafe {
@@ -942,7 +1037,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             unsafe { PostQuitMessage(0) };
             Some(())
         }
-        msg if tray::is_taskbar_created(msg) => with_app(|app| app.tray.add()),
+        msg if tray::is_taskbar_created(msg) => with_app(|app| {
+            app.tray.add();
+            // Explorer restarted: its popup is a new window in a new process.
+            app.hide_windows_popup();
+        }),
         _ => None,
     };
     if handled.is_some() {

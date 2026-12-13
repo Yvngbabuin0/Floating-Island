@@ -148,6 +148,25 @@ headphones) is not a volume change, so it shows nothing.
 Core Audio calls back on its own threads. The callbacks only post a message,
 and gaming mode unregisters them.
 
+## 2026-12-12 — The Windows volume popup is minimized, not blocked
+
+Windows has no official way to turn its popup off. The alternative, taking
+over the volume keys with a keyboard hook, would add latency to all input.
+Instead we find the popup's window, which belongs to Explorer, and minimize
+it. Explorer keeps opening and closing it, but nothing appears. The requests
+are asynchronous, so a busy Explorer can't freeze the island.
+
+That window may serve other popups too, such as brightness. Each time it
+opens, we check whether the volume was reported or a volume key pressed just
+before. If not, or if the expanded view is open, the popup is restored, about
+0.1 s late. It is also restored in gaming mode and when the island quits. If
+the island is killed, the popup stays hidden until the island is started and
+closed again, or Explorer restarts.
+
+This relies on undocumented window details (class and styles), so a Windows
+update may break it; then both show up. `features.hide_windows_popup` turns
+it off.
+
 ## Pending
 
 - Versioning scheme and release process.
