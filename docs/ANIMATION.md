@@ -45,6 +45,12 @@ per property, and a new target only changes where the spring pulls.
 
 The short blur on incoming content is a big part of the "Apple" look.
 
+When the song changes, the artwork and the text are replaced separately: the
+old one fades out in 120 ms, then the new one fades in from scale 0.85 and a
+6 px blur. The text follows 60 ms after the artwork. Many players send the
+artwork a moment after the title, so the old one waits up to 600 ms for it
+before giving way to the music note.
+
 ## 3. Continuous corners (squircle)
 
 Apple's corners are not circular arcs. Their curvature changes continuously,

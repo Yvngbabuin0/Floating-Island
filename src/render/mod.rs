@@ -24,8 +24,8 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_PROPERTY_TYPE_FLOAT, D2D1_ROUNDED_RECT,
     D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
-    ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Effect,
-    ID2D1Factory1, ID2D1Geometry, ID2D1PathGeometry1, ID2D1SolidColorBrush,
+    ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Brush, ID2D1CommandList, ID2D1Device, ID2D1DeviceContext,
+    ID2D1Effect, ID2D1Factory1, ID2D1Geometry, ID2D1PathGeometry1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -44,9 +44,10 @@ use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
+use crate::island::swap::Look;
 use crate::island::{Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame};
 use crate::widgets::artwork::{ARTWORK_SIZE, Artwork};
-use crate::widgets::media::{Controls, NowPlaying};
+use crate::widgets::media::Controls;
 use squircle::Segment;
 use text::Text;
 
@@ -82,11 +83,15 @@ pub struct Renderer {
     _d2d_device: ID2D1Device,
     dc: ID2D1DeviceContext,
     dcomp: IDCompositionDesktopDevice,
-    _target: IDCompositionTarget,
+    target: Option<IDCompositionTarget>,
     _visual: IDCompositionVisual2,
     surface: IDCompositionSurface,
     brush: ID2D1SolidColorBrush,
     blur: ID2D1Effect,
+    /// Blurs for the artwork and the text while the song changes. Each needs
+    /// its own effect because all are used in the same frame.
+    artwork_blur: ID2D1Effect,
+    text_blur: ID2D1Effect,
     /// Album art of the current song.
     artwork: Option<ID2D1BitmapBrush1>,
     text: Text,
@@ -115,6 +120,8 @@ impl Renderer {
             // ClearType needs an opaque background, which a layer doesn't have.
             dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            let artwork_blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            let text_blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
 
             let dpi = dpi as f32;
             let surface = create_surface(&dcomp, dpi)?;
@@ -126,17 +133,29 @@ impl Renderer {
                 _d2d_device: d2d_device,
                 dc,
                 dcomp,
-                _target: target,
+                target: Some(target),
                 _visual: visual,
                 surface,
                 brush,
                 blur,
+                artwork_blur,
+                text_blur,
                 artwork: None,
                 text: Text::new()?,
                 dpi,
             };
-            renderer.set_song(None)?;
+            renderer.set_text(None)?;
             Ok(renderer)
+        }
+    }
+
+    /// Lets go of the window. Only one renderer can be attached to it, so this
+    /// has to happen before creating a replacement.
+    pub fn detach(&mut self) {
+        self.target = None;
+        // SAFETY: plain call; it fails harmlessly if the device is lost.
+        unsafe {
+            let _ = self.dcomp.Commit();
         }
     }
 
@@ -151,18 +170,14 @@ impl Renderer {
         }
     }
 
-    /// Prepares the song to draw from now on.
-    pub fn set_song(&mut self, song: Option<&NowPlaying>) -> Result<()> {
-        let (title, artist) = match song {
-            Some(song) => (song.title.as_str(), song.artist.as_str()),
-            None => ("Nothing playing", ""),
-        };
-        self.text.set_song(title, artist)?;
-        self.set_artwork(song.and_then(|song| song.artwork.as_deref()))
+    /// The title and artist to draw from now on.
+    pub fn set_text(&mut self, song: Option<(&str, &str)>) -> Result<()> {
+        let (title, artist) = song.unwrap_or(("Nothing playing", ""));
+        self.text.set_song(title, artist)
     }
 
-    /// Uploads the album art; `None` shows a music note.
-    fn set_artwork(&mut self, artwork: Option<&Artwork>) -> Result<()> {
+    /// Uploads the album art to draw from now on; `None` shows a music note.
+    pub fn set_artwork(&mut self, artwork: Option<&Artwork>) -> Result<()> {
         self.artwork = None;
         let Some(artwork) = artwork else {
             return Ok(());
@@ -261,6 +276,11 @@ impl Renderer {
             self.dc.SetTransform(&Matrix3x2::identity());
             let end = self.dc.EndDraw(None, None);
             self.dc.SetTarget(None);
+            // Effects recorded in a command list still need their input when
+            // the list is drawn, so this frame's lists are only let go here.
+            for blur in [&self.blur, &self.artwork_blur, &self.text_blur] {
+                blur.SetInput(0, None, false);
+            }
             end
         }
     }
@@ -279,9 +299,30 @@ impl Renderer {
         // SAFETY: the context is between BeginDraw and EndDraw; the target is
         // switched to the command list and restored before returning.
         unsafe {
+            self.dc.SetTransform(&Matrix3x2::identity());
+            // Lists can't be recorded inside another one, so the pieces that
+            // are changing go first.
+            let artwork = self.record_changing(&frame.artwork, || self.song_artwork(frame))?;
+            let text = self.record_changing(&frame.text, || self.song_text(frame))?;
+
             let list = self.dc.CreateCommandList()?;
             self.dc.SetTarget(&list);
-            self.dc.SetTransform(&Matrix3x2::identity());
+            match &artwork {
+                Some(list) => {
+                    let (x, y, size, _) = artwork_place(frame);
+                    let pivot = Vector2::new(x + size / 2.0, y + size / 2.0);
+                    self.draw_changing(list, &frame.artwork, &self.artwork_blur, pivot)?;
+                }
+                None => self.song_artwork(frame),
+            }
+            match &text {
+                Some(list) => {
+                    let (x, y) = text_place(frame);
+                    let pivot = Vector2::new(x, y + text::SONG_HEIGHT / 2.0);
+                    self.draw_changing(list, &frame.text, &self.text_blur, pivot)?;
+                }
+                None => self.song_text(frame),
+            }
             self.content_shapes(frame, media)?;
             list.Close()?;
             self.dc.SetTarget(target);
@@ -308,37 +349,115 @@ impl Renderer {
             let content =
                 Matrix3x2::scale_around(frame.content_scale, frame.content_scale, center) * island;
             self.dc.SetTransform(&content);
-            if frame.content_blur > MIN_BLUR {
-                self.blur.SetInput(0, &list, true);
-                self.blur.SetValue(
-                    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
-                    D2D1_PROPERTY_TYPE_FLOAT,
-                    &frame.content_blur.to_le_bytes(),
-                )?;
-                let output = self.blur.GetOutput()?;
-                self.dc.DrawImage(
-                    &output,
-                    None,
-                    None,
-                    D2D1_INTERPOLATION_MODE_LINEAR,
-                    D2D1_COMPOSITE_MODE_SOURCE_OVER,
-                );
-                self.blur.SetInput(0, None, false);
-            } else {
-                self.dc.DrawImage(
-                    &list,
-                    None,
-                    None,
-                    D2D1_INTERPOLATION_MODE_LINEAR,
-                    D2D1_COMPOSITE_MODE_SOURCE_OVER,
-                );
-            }
+            let result = self.draw_blurred(&list, frame.content_blur, &self.blur);
             self.dc.PopLayer();
+            result
+        }
+    }
+
+    /// Records a piece on its own while it is fading, so it can be drawn with
+    /// its own opacity, scale and blur. `None` when it can be drawn directly.
+    fn record_changing(
+        &self,
+        look: &Look,
+        draw: impl FnOnce(),
+    ) -> Result<Option<ID2D1CommandList>> {
+        if *look == Look::REST {
+            return Ok(None);
+        }
+        // SAFETY: the context is drawing; the caller sets the next target.
+        unsafe {
+            let list = self.dc.CreateCommandList()?;
+            self.dc.SetTarget(&list);
+            draw();
+            list.Close()?;
+            Ok(Some(list))
+        }
+    }
+
+    /// Draws a piece recorded by [`Self::record_changing`], scaled around
+    /// `pivot`.
+    fn draw_changing(
+        &self,
+        list: &ID2D1CommandList,
+        look: &Look,
+        blur: &ID2D1Effect,
+        pivot: Vector2,
+    ) -> Result<()> {
+        if look.opacity <= MIN_OPACITY {
+            return Ok(());
+        }
+        let layer = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: D2D_RECT_F {
+                left: f32::MIN,
+                top: f32::MIN,
+                right: f32::MAX,
+                bottom: f32::MAX,
+            },
+            geometricMask: ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: look.opacity,
+            opacityBrush: ManuallyDrop::new(None),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        // SAFETY: recorded into the content's command list; the layer is
+        // popped and the transform restored.
+        unsafe {
+            self.dc.PushLayer(&layer, None);
+            self.dc
+                .SetTransform(&Matrix3x2::scale_around(look.scale, look.scale, pivot));
+            let result = self.draw_blurred(list, look.blur, blur);
+            self.dc.SetTransform(&Matrix3x2::identity());
+            self.dc.PopLayer();
+            result
+        }
+    }
+
+    /// Draws a command list, through `effect` if there is any blur.
+    fn draw_blurred(&self, list: &ID2D1CommandList, blur: f32, effect: &ID2D1Effect) -> Result<()> {
+        // SAFETY: the context is drawing and the list is closed.
+        unsafe {
+            if blur <= MIN_BLUR {
+                self.dc.DrawImage(
+                    list,
+                    None,
+                    None,
+                    D2D1_INTERPOLATION_MODE_LINEAR,
+                    D2D1_COMPOSITE_MODE_SOURCE_OVER,
+                );
+                return Ok(());
+            }
+            effect.SetInput(0, list, true);
+            effect.SetValue(
+                D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32,
+                D2D1_PROPERTY_TYPE_FLOAT,
+                &blur.to_le_bytes(),
+            )?;
+            self.dc.DrawImage(
+                &effect.GetOutput()?,
+                None,
+                None,
+                D2D1_INTERPOLATION_MODE_LINEAR,
+                D2D1_COMPOSITE_MODE_SOURCE_OVER,
+            );
             Ok(())
         }
     }
 
-    /// The content, anchored to the island's current edges.
+    fn song_artwork(&self, frame: &Frame) {
+        let (x, y, size, radius) = artwork_place(frame);
+        self.album_art(x, y, size, radius);
+    }
+
+    fn song_text(&self, frame: &Frame) {
+        if frame.content == Content::Expanded {
+            let (x, y) = text_place(frame);
+            self.text.draw_song(&self.dc, &self.brush, x, y);
+        }
+    }
+
+    /// The rest of the content, anchored to the island's current edges.
     fn content_shapes(&self, frame: &Frame, media: &MediaView) -> Result<()> {
         let left = frame.center_x - frame.width / 2.0;
         let right = frame.center_x + frame.width / 2.0;
@@ -347,7 +466,6 @@ impl Renderer {
             Content::None => {}
             Content::Compact => {
                 let mid = top + frame.height / 2.0;
-                self.album_art(left + 9.0, mid - 12.0, 24.0, 6.0);
                 for (i, h) in frame.wave.iter().enumerate() {
                     let x = right - 18.0 - (frame.wave.len() - 1 - i) as f32 * 5.5;
                     self.rounded(
@@ -361,9 +479,6 @@ impl Renderer {
                 }
             }
             Content::Expanded => {
-                self.album_art(left + 20.0, top + 20.0, 64.0, 14.0);
-                self.text
-                    .draw_song(&self.dc, &self.brush, left + 100.0, top + 31.0);
                 self.progress(media, left + 20.0, right - 20.0, top + 108.0);
                 for button in Button::ALL {
                     self.button(button, frame, media)?;
@@ -546,6 +661,22 @@ impl Renderer {
             Ok(path)
         }
     }
+}
+
+/// Left, top, side and corner radius of the artwork.
+fn artwork_place(frame: &Frame) -> (f32, f32, f32, f32) {
+    let left = frame.center_x - frame.width / 2.0;
+    if frame.content == Content::Expanded {
+        (left + 20.0, frame.top + 20.0, 64.0, 14.0)
+    } else {
+        (left + 9.0, frame.top + frame.height / 2.0 - 12.0, 24.0, 6.0)
+    }
+}
+
+/// Top left corner of the title and artist in the expanded view.
+fn text_place(frame: &Frame) -> (f32, f32) {
+    let left = frame.center_x - frame.width / 2.0;
+    (left + 100.0, frame.top + 31.0)
 }
 
 fn create_d3d_device() -> Result<ID3D11Device> {
