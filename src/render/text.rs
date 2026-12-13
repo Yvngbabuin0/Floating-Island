@@ -36,6 +36,20 @@ pub const ICON_VOLUME_MEDIUM: &str = "\u{E994}";
 pub const ICON_VOLUME_HIGH: &str = "\u{E995}";
 pub const ICON_BRIGHTNESS: &str = "\u{E706}";
 
+/// A battery filled to the nearest tenth, with a bolt when `plugged`.
+pub fn battery_icon(percent: u32, plugged: bool) -> &'static str {
+    const PLAIN: [&str; 11] = [
+        "\u{E850}", "\u{E851}", "\u{E852}", "\u{E853}", "\u{E854}", "\u{E855}", "\u{E856}",
+        "\u{E857}", "\u{E858}", "\u{E859}", "\u{E83F}",
+    ];
+    const PLUGGED: [&str; 11] = [
+        "\u{E85A}", "\u{E85B}", "\u{E85C}", "\u{E85D}", "\u{E85E}", "\u{E85F}", "\u{E860}",
+        "\u{E861}", "\u{E862}", "\u{E83E}", "\u{EA93}",
+    ];
+    let icons = if plugged { PLUGGED } else { PLAIN };
+    icons[((percent + 5) / 10).min(10) as usize]
+}
+
 pub struct Text {
     factory: IDWriteFactory,
     title_format: IDWriteTextFormat,

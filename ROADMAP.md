@@ -62,7 +62,7 @@ Only the pill and its motion. No real data.
 
 ## M5 — Battery and split view
 
-- [ ] Battery level and charging events
+- [x] Battery level and charging events
 - [ ] "Gooey" split into two bubbles when two activities are active
 - [ ] Activity priority rules (which one stays in the main bubble)
 

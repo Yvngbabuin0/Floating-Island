@@ -181,6 +181,13 @@ isn't watched, and every change is shown.
 
 This was built on a desktop PC and has not been tried on a laptop yet.
 
+## 2026-12-12 — The battery shows up only for news
+
+The island shows the battery for 3 s when the charger is connected or
+removed, and when it falls to 20% and 10%. Other changes of the level are
+too frequent to interrupt. It uses the same bar as the volume until the split
+view exists. Built on a desktop PC; not tried on a real battery yet.
+
 ## Pending
 
 - Versioning scheme and release process.
