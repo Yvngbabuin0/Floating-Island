@@ -60,7 +60,11 @@ use text::Text;
 /// Below this blur radius the content is drawn without the blur effect.
 const MIN_BLUR: f32 = 0.05;
 /// Below this blur radius the two bubbles are drawn as plain shapes.
-const MIN_GOO: f32 = 0.3;
+///
+/// It can't be under `1 / (2 * GOO_THRESHOLD * sqrt(2 pi))`, about 0.499: the
+/// threshold would then give some opacity to empty pixels, and a faint
+/// rectangle would show around the island.
+const MIN_GOO: f32 = 0.5;
 /// Opacity where the liquid's edge is. Under 0.5 the neck lasts longer, but
 /// the shapes swell a little.
 const GOO_THRESHOLD: f32 = 0.4;
@@ -968,4 +972,16 @@ pub fn canvas_pixels(dpi: f32) -> (u32, u32) {
         (CANVAS_WIDTH * scale).ceil() as u32,
         (CANVAS_HEIGHT * scale).ceil() as u32,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn liquid_leaves_empty_pixels_empty() {
+        // The steepness at 100% scale, the lowest there is.
+        let gain = MIN_GOO * std::f32::consts::TAU.sqrt();
+        assert!(0.5 - gain * GOO_THRESHOLD <= 0.0);
+    }
 }

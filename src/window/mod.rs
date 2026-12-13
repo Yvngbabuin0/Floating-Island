@@ -436,7 +436,9 @@ impl App {
             right: ((r + margin) * scale).ceil() as i32,
             bottom: ((b + margin) * scale).ceil() as i32,
         };
-        let mut rect = pixels(frame.bounds(), 0.0);
+        // One pixel of room: the region cuts without antialiasing, and right at
+        // the edge it would leave it jagged.
+        let mut rect = pixels(frame.bounds(), 96.0 / self.dpi as f32);
         if self.animating {
             let fits = self.region.is_some_and(|region| contains(&region, &rect));
             if fits {
@@ -449,7 +451,7 @@ impl App {
             return;
         }
         self.region = Some(rect);
-        let corner = (frame.radius * frame.scale * scale * 2.0).round() as i32;
+        let corner = (frame.radius * frame.scale * scale * 2.0).round() as i32 + 2;
         // SAFETY: the system takes ownership of the region on success.
         unsafe {
             let region = CreateRoundRectRgn(
