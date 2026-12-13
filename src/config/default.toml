@@ -26,3 +26,5 @@ gaming_mode = true
 media = true
 # Show the volume for a moment when it changes.
 volume = true
+# Hide the Windows volume popup, so only the island shows it. Needs "volume".
+hide_windows_popup = true
