@@ -127,6 +127,17 @@ changed (players often report the same song several times). It follows the
 session Windows considers current, the same one the media keys control. In
 gaming mode it unsubscribes, and it catches up when the game closes.
 
+## 2026-12-12 — The island stays compact while music plays
+
+While something plays, the island rests in Compact instead of Idle, without
+the pointer over it. A paused song stays for 5 s before the island shrinks.
+When the player closes it waits 1 s, because some players report nothing for
+a moment between two songs and the island would flicker.
+
+The waveform needs constant drawing, which the performance rules avoid. A
+30 fps timer keeps it cheap: about 0.5% of the CPU on the development PC
+(with a game running), against the 1% budget.
+
 ## Pending
 
 - Versioning scheme and release process.

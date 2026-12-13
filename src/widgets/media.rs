@@ -22,6 +22,8 @@ use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 use windows::core::Result;
 
+use crate::widgets::artwork::Artwork;
+
 /// Tells the island window that [`MediaWatcher::now_playing`] changed.
 pub const WM_MEDIA: u32 = WM_APP + 4;
 
@@ -33,6 +35,8 @@ pub struct NowPlaying {
     pub artist: String,
     /// `false` while paused or stopped.
     pub playing: bool,
+    /// `None` when the player doesn't provide one.
+    pub artwork: Option<Arc<Artwork>>,
 }
 
 impl fmt::Display for NowPlaying {
@@ -187,12 +191,21 @@ fn listen(signals: Sender<Signal>, receiver: Receiver<Signal>, publisher: Publis
 fn read(session: &Session) -> Result<Option<NowPlaying>> {
     let properties = session.TryGetMediaPropertiesAsync()?.join()?;
     let status = session.GetPlaybackInfo()?.PlaybackStatus()?;
-    Ok(describe(
+    let song = describe(
         &properties.Title()?.to_string_lossy(),
         &properties.Artist()?.to_string_lossy(),
         &properties.AlbumArtist()?.to_string_lossy(),
         status,
-    ))
+    );
+    Ok(song.map(|song| NowPlaying {
+        // Optional: a missing or broken image must not hide the song.
+        artwork: properties
+            .Thumbnail()
+            .and_then(|thumbnail| Artwork::load(&thumbnail))
+            .ok()
+            .map(Arc::new),
+        ..song
+    }))
 }
 
 /// Turns what a player reports into what we show. Players leave fields empty
@@ -210,6 +223,7 @@ fn describe(title: &str, artist: &str, album_artist: &str, status: Status) -> Op
         title: title.to_owned(),
         artist: artist.to_owned(),
         playing: status == Status::Playing,
+        artwork: None,
     })
 }
 

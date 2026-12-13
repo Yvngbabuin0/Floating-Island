@@ -10,19 +10,21 @@ use std::mem::ManuallyDrop;
 
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_RECT_F, D2D_SIZE_F, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
-    D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED,
-    D2D1_PIXEL_FORMAT,
+    D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
+    D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_FIGURE_BEGIN_FILLED,
+    D2D1_FIGURE_END_CLOSED, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
     CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT,
-    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_PROPERTY_TYPE_FLOAT, D2D1_ROUNDED_RECT, D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1CreateFactory,
-    ID2D1Bitmap1, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1, ID2D1Geometry,
-    ID2D1PathGeometry1, ID2D1SolidColorBrush,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_PROPERTY_TYPE_FLOAT, D2D1_ROUNDED_RECT,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1CreateFactory, ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Brush,
+    ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1, ID2D1Geometry, ID2D1PathGeometry1,
+    ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -42,6 +44,7 @@ use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::island::{CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame};
+use crate::widgets::artwork::{ARTWORK_SIZE, Artwork};
 use squircle::Segment;
 
 /// Below this blur radius the content is drawn without the blur effect.
@@ -70,6 +73,8 @@ pub struct Renderer {
     surface: IDCompositionSurface,
     brush: ID2D1SolidColorBrush,
     blur: ID2D1Effect,
+    /// Album art of the current song.
+    artwork: Option<ID2D1BitmapBrush1>,
     dpi: f32,
 }
 
@@ -109,6 +114,7 @@ impl Renderer {
                 surface,
                 brush,
                 blur,
+                artwork: None,
                 dpi,
             })
         }
@@ -123,6 +129,46 @@ impl Renderer {
             self._visual.SetContent(&self.surface)?;
             self.dcomp.Commit()
         }
+    }
+
+    /// Uploads the album art to draw from now on; `None` shows a music note.
+    pub fn set_artwork(&mut self, artwork: Option<&Artwork>) -> Result<()> {
+        self.artwork = None;
+        let Some(artwork) = artwork else {
+            return Ok(());
+        };
+        let size = D2D_SIZE_U {
+            width: ARTWORK_SIZE,
+            height: ARTWORK_SIZE,
+        };
+        // 96 DPI: one bitmap pixel is one unit for the brush transform.
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT {
+                format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+            },
+            dpiX: 96.0,
+            dpiY: 96.0,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+            colorContext: ManuallyDrop::new(None),
+        };
+        let brush = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        };
+        // SAFETY: `pixels` holds ARTWORK_SIZE rows of ARTWORK_SIZE * 4 bytes,
+        // which Direct2D copies.
+        unsafe {
+            let bitmap = self.dc.CreateBitmap(
+                size,
+                Some(artwork.pixels.as_ptr().cast()),
+                ARTWORK_SIZE * 4,
+                &props,
+            )?;
+            self.artwork = Some(self.dc.CreateBitmapBrush(&bitmap, Some(&brush), None)?);
+        }
+        Ok(())
     }
 
     pub fn draw(&mut self, frame: &Frame) -> Result<()> {
@@ -255,7 +301,8 @@ impl Renderer {
         }
     }
 
-    /// Placeholder content for M1, anchored to the island's current edges.
+    /// The content, anchored to the island's current edges. The expanded view
+    /// is still the M1 placeholder.
     fn content_shapes(&self, frame: &Frame) {
         let left = frame.center_x - frame.width / 2.0;
         let right = frame.center_x + frame.width / 2.0;
@@ -264,10 +311,9 @@ impl Renderer {
             Content::None => {}
             Content::Compact => {
                 let mid = top + frame.height / 2.0;
-                self.ellipse(left + 22.0, mid, 12.0, gray(0.32));
-                let bars = [6.0, 14.0, 10.0, 16.0];
-                for (i, h) in bars.iter().enumerate() {
-                    let x = right - 22.0 - (bars.len() - 1 - i) as f32 * 6.0;
+                self.album_art(left + 9.0, mid - 12.0, 24.0, 6.0);
+                for (i, h) in frame.wave.iter().enumerate() {
+                    let x = right - 18.0 - (frame.wave.len() - 1 - i) as f32 * 5.5;
                     self.rounded(
                         x - 1.5,
                         mid - h / 2.0,
@@ -293,6 +339,29 @@ impl Renderer {
         }
     }
 
+    /// The song's artwork in a rounded square, or a music note without one.
+    fn album_art(&self, x: f32, y: f32, size: f32, radius: f32) {
+        let Some(artwork) = &self.artwork else {
+            self.rounded(x, y, size, size, radius, gray(0.2));
+            // Two heads, two stems and a beam, in 24ths of the size.
+            let u = size / 24.0;
+            let ink = gray(0.75);
+            self.ellipse(x + 8.5 * u, y + 16.5 * u, 2.5 * u, ink);
+            self.ellipse(x + 15.5 * u, y + 15.0 * u, 2.5 * u, ink);
+            self.rounded(x + 9.5 * u, y + 7.0 * u, 1.5 * u, 9.5 * u, 0.5 * u, ink);
+            self.rounded(x + 16.5 * u, y + 7.0 * u, 1.5 * u, 8.0 * u, 0.5 * u, ink);
+            self.rounded(x + 9.5 * u, y + 6.0 * u, 8.5 * u, 3.0 * u, 0.5 * u, ink);
+            return;
+        };
+        let scale = size / ARTWORK_SIZE as f32;
+        // SAFETY: called while recording into the command list, with a brush
+        // created by the same device context.
+        unsafe {
+            artwork.SetTransform(&(Matrix3x2::scale(scale, scale) * Matrix3x2::translation(x, y)));
+            self.fill_rounded(x, y, size, size, radius, artwork);
+        }
+    }
+
     fn ellipse(&self, x: f32, y: f32, r: f32, color: D2D1_COLOR_F) {
         // SAFETY: called while recording into the command list.
         unsafe {
@@ -312,6 +381,13 @@ impl Renderer {
         // SAFETY: called while recording into the command list.
         unsafe {
             self.brush.SetColor(&color);
+        }
+        self.fill_rounded(x, y, w, h, r, &self.brush);
+    }
+
+    fn fill_rounded(&self, x: f32, y: f32, w: f32, h: f32, r: f32, brush: &ID2D1Brush) {
+        // SAFETY: called while recording into the command list.
+        unsafe {
             self.dc.FillRoundedRectangle(
                 &D2D1_ROUNDED_RECT {
                     rect: D2D_RECT_F {
@@ -323,7 +399,7 @@ impl Renderer {
                     radiusX: r,
                     radiusY: r,
                 },
-                &self.brush,
+                brush,
             );
         }
     }

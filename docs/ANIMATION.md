@@ -77,10 +77,15 @@ the GPU with Direct2D effects:
   (Windows 11). That runs at the monitor's real refresh rate (60, 120, 144,
   240 Hz) without tearing or drift.
 - The frame loop exists **only while a spring is moving**.
+- The media waveform is the exception: it moves as long as music plays, so a
+  30 fps timer drives it instead of the frame loop. It only runs while the
+  compact view is on screen and something is playing. It is decorative and
+  doesn't follow the sound.
 - If Windows animation effects are turned off (`SPI_GETCLIENTAREAANIMATION`,
   Settings > Accessibility > Visual effects), we replace springs with short
   opacity fades: the shape takes its new size at once, content fades in and
-  out over about 0.2 s with no scale or blur, and there is no press squash.
+  out over about 0.2 s with no scale or blur, there is no press squash and the
+  waveform stays still.
   The island follows the setting live through `WM_SETTINGCHANGE`.
 
 ## Tuning
