@@ -5,6 +5,7 @@
 //! then the content, blurred and faded, clipped to the shape.
 
 mod squircle;
+mod text;
 
 use std::mem::ManuallyDrop;
 
@@ -22,9 +23,9 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
     D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_PROPERTY_TYPE_FLOAT, D2D1_ROUNDED_RECT,
-    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1CreateFactory, ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Brush,
-    ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1, ID2D1Geometry, ID2D1PathGeometry1,
-    ID2D1SolidColorBrush,
+    D2D1_SWEEP_DIRECTION_CLOCKWISE, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory,
+    ID2D1Bitmap1, ID2D1BitmapBrush1, ID2D1Brush, ID2D1Device, ID2D1DeviceContext, ID2D1Effect,
+    ID2D1Factory1, ID2D1Geometry, ID2D1PathGeometry1, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
@@ -43,9 +44,11 @@ use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
 use windows::core::{Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
-use crate::island::{CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame};
+use crate::island::{Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame};
 use crate::widgets::artwork::{ARTWORK_SIZE, Artwork};
+use crate::widgets::media::{Controls, NowPlaying};
 use squircle::Segment;
+use text::Text;
 
 /// Below this blur radius the content is drawn without the blur effect.
 const MIN_BLUR: f32 = 0.05;
@@ -63,6 +66,17 @@ const fn gray(v: f32) -> D2D1_COLOR_F {
     rgba(v, v, v, 1.0)
 }
 
+/// The parts of the media view that change while a song is on screen.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MediaView {
+    pub playing: bool,
+    /// Elapsed and total seconds.
+    pub progress: Option<(f32, f32)>,
+    pub controls: Controls,
+    pub hovered: Option<Button>,
+    pub pressed: Option<Button>,
+}
+
 pub struct Renderer {
     factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
@@ -75,6 +89,7 @@ pub struct Renderer {
     blur: ID2D1Effect,
     /// Album art of the current song.
     artwork: Option<ID2D1BitmapBrush1>,
+    text: Text,
     dpi: f32,
 }
 
@@ -97,6 +112,8 @@ impl Renderer {
             target.SetRoot(&visual)?;
 
             let brush = dc.CreateSolidColorBrush(&ISLAND_COLOR, None)?;
+            // ClearType needs an opaque background, which a layer doesn't have.
+            dc.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
             let blur = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
 
             let dpi = dpi as f32;
@@ -104,7 +121,7 @@ impl Renderer {
             visual.SetContent(&surface)?;
             dcomp.Commit()?;
 
-            Ok(Self {
+            let mut renderer = Self {
                 factory,
                 _d2d_device: d2d_device,
                 dc,
@@ -115,8 +132,11 @@ impl Renderer {
                 brush,
                 blur,
                 artwork: None,
+                text: Text::new()?,
                 dpi,
-            })
+            };
+            renderer.set_song(None)?;
+            Ok(renderer)
         }
     }
 
@@ -131,8 +151,18 @@ impl Renderer {
         }
     }
 
-    /// Uploads the album art to draw from now on; `None` shows a music note.
-    pub fn set_artwork(&mut self, artwork: Option<&Artwork>) -> Result<()> {
+    /// Prepares the song to draw from now on.
+    pub fn set_song(&mut self, song: Option<&NowPlaying>) -> Result<()> {
+        let (title, artist) = match song {
+            Some(song) => (song.title.as_str(), song.artist.as_str()),
+            None => ("Nothing playing", ""),
+        };
+        self.text.set_song(title, artist)?;
+        self.set_artwork(song.and_then(|song| song.artwork.as_deref()))
+    }
+
+    /// Uploads the album art; `None` shows a music note.
+    fn set_artwork(&mut self, artwork: Option<&Artwork>) -> Result<()> {
         self.artwork = None;
         let Some(artwork) = artwork else {
             return Ok(());
@@ -171,13 +201,13 @@ impl Renderer {
         Ok(())
     }
 
-    pub fn draw(&mut self, frame: &Frame) -> Result<()> {
+    pub fn draw(&mut self, frame: &Frame, media: &MediaView) -> Result<()> {
         let mut offset = POINT::default();
         // SAFETY: BeginDraw/EndDraw are paired on every path below, and the
         // bitmap wrapping the surface is released before EndDraw.
         unsafe {
             let surface: IDXGISurface = self.surface.BeginDraw(None, &mut offset)?;
-            let result = self.draw_to(&surface, offset, frame);
+            let result = self.draw_to(&surface, offset, frame, media);
             let end = self.surface.EndDraw();
             result?;
             end?;
@@ -185,7 +215,13 @@ impl Renderer {
         }
     }
 
-    fn draw_to(&self, surface: &IDXGISurface, offset: POINT, frame: &Frame) -> Result<()> {
+    fn draw_to(
+        &self,
+        surface: &IDXGISurface,
+        offset: POINT,
+        frame: &Frame,
+        media: &MediaView,
+    ) -> Result<()> {
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
                 format: DXGI_FORMAT_B8G8R8A8_UNORM,
@@ -219,7 +255,7 @@ impl Renderer {
             self.dc.FillGeometry(&shape, &self.brush, None);
 
             if frame.content != Content::None && frame.content_opacity > MIN_OPACITY {
-                self.draw_content(frame, &shape, island, center, &bitmap)?;
+                self.draw_content(frame, media, &shape, island, center, &bitmap)?;
             }
 
             self.dc.SetTransform(&Matrix3x2::identity());
@@ -234,6 +270,7 @@ impl Renderer {
     fn draw_content(
         &self,
         frame: &Frame,
+        media: &MediaView,
         shape: &ID2D1PathGeometry1,
         island: Matrix3x2,
         center: Vector2,
@@ -245,7 +282,7 @@ impl Renderer {
             let list = self.dc.CreateCommandList()?;
             self.dc.SetTarget(&list);
             self.dc.SetTransform(&Matrix3x2::identity());
-            self.content_shapes(frame);
+            self.content_shapes(frame, media)?;
             list.Close()?;
             self.dc.SetTarget(target);
 
@@ -301,9 +338,8 @@ impl Renderer {
         }
     }
 
-    /// The content, anchored to the island's current edges. The expanded view
-    /// is still the M1 placeholder.
-    fn content_shapes(&self, frame: &Frame) {
+    /// The content, anchored to the island's current edges.
+    fn content_shapes(&self, frame: &Frame, media: &MediaView) -> Result<()> {
         let left = frame.center_x - frame.width / 2.0;
         let right = frame.center_x + frame.width / 2.0;
         let top = frame.top;
@@ -325,18 +361,84 @@ impl Renderer {
                 }
             }
             Content::Expanded => {
-                self.rounded(left + 20.0, top + 20.0, 64.0, 64.0, 14.0, gray(0.25));
-                self.rounded(left + 100.0, top + 30.0, 160.0, 12.0, 6.0, gray(0.34));
-                self.rounded(left + 100.0, top + 52.0, 100.0, 10.0, 5.0, gray(0.22));
-                let bar_w = frame.width - 40.0;
-                self.rounded(left + 20.0, top + 106.0, bar_w, 4.0, 2.0, gray(0.22));
-                self.rounded(left + 20.0, top + 106.0, bar_w * 0.4, 4.0, 2.0, gray(0.85));
-                let cy = top + 146.0;
-                self.ellipse(frame.center_x - 52.0, cy, 11.0, gray(0.34));
-                self.ellipse(frame.center_x, cy, 15.0, gray(0.85));
-                self.ellipse(frame.center_x + 52.0, cy, 11.0, gray(0.34));
+                self.album_art(left + 20.0, top + 20.0, 64.0, 14.0);
+                self.text
+                    .draw_song(&self.dc, &self.brush, left + 100.0, top + 31.0);
+                self.progress(media, left + 20.0, right - 20.0, top + 108.0);
+                for button in Button::ALL {
+                    self.button(button, frame, media)?;
+                }
             }
         }
+        Ok(())
+    }
+
+    /// Elapsed time, bar and remaining time, centered on `y`.
+    fn progress(&self, media: &MediaView, left: f32, right: f32, y: f32) {
+        const LABEL: f32 = 46.0;
+        const HEIGHT: f32 = 5.0;
+        let top = y - HEIGHT / 2.0;
+        let bar = left + LABEL;
+        let width = right - LABEL - bar;
+        self.rounded(bar, top, width, HEIGHT, HEIGHT / 2.0, gray(0.22));
+        let Some((elapsed, total)) = media.progress else {
+            return;
+        };
+        // Rounded ends need at least a full circle.
+        let filled = (width * (elapsed / total).clamp(0.0, 1.0)).max(HEIGHT);
+        self.rounded(bar, top, filled, HEIGHT, HEIGHT / 2.0, gray(0.85));
+        self.text
+            .draw_times(&self.dc, &self.brush, (elapsed, total), (left, right), y);
+    }
+
+    fn button(&self, button: Button, frame: &Frame, media: &MediaView) -> Result<()> {
+        let (x, y) = button.center(frame);
+        let enabled = match button {
+            Button::Previous => media.controls.previous,
+            Button::PlayPause => media.controls.play_pause,
+            Button::Next => media.controls.next,
+        };
+        if enabled && media.pressed == Some(button) {
+            self.ellipse(x, y, Button::RADIUS, gray(0.28));
+        } else if enabled && media.hovered == Some(button) {
+            self.ellipse(x, y, Button::RADIUS, gray(0.16));
+        }
+        let ink = gray(if enabled { 1.0 } else { 0.3 });
+        match button {
+            Button::PlayPause if media.playing => {
+                self.rounded(x - 7.5, y - 9.5, 5.0, 19.0, 1.5, ink);
+                self.rounded(x + 2.5, y - 9.5, 5.0, 19.0, 1.5, ink);
+                Ok(())
+            }
+            // A triangle looks centered when shifted towards its point.
+            Button::PlayPause => self.triangle(x - 6.0, x + 10.5, y, 10.0, ink),
+            Button::Previous => {
+                self.triangle(x, x - 11.5, y, 7.0, ink)?;
+                self.triangle(x + 11.0, x - 0.5, y, 7.0, ink)
+            }
+            Button::Next => {
+                self.triangle(x, x + 11.5, y, 7.0, ink)?;
+                self.triangle(x - 11.0, x + 0.5, y, 7.0, ink)
+            }
+        }
+    }
+
+    /// A triangle from a vertical base at `base` to a point at `tip`.
+    fn triangle(&self, base: f32, tip: f32, y: f32, half: f32, color: D2D1_COLOR_F) -> Result<()> {
+        // SAFETY: the sink is used only between Open and Close; the fill is
+        // recorded into the command list.
+        unsafe {
+            let path = self.factory.CreatePathGeometry()?;
+            let sink = path.Open()?;
+            sink.BeginFigure(Vector2::new(base, y - half), D2D1_FIGURE_BEGIN_FILLED);
+            sink.AddLine(Vector2::new(tip, y));
+            sink.AddLine(Vector2::new(base, y + half));
+            sink.EndFigure(D2D1_FIGURE_END_CLOSED);
+            sink.Close()?;
+            self.brush.SetColor(&color);
+            self.dc.FillGeometry(&path, &self.brush, None);
+        }
+        Ok(())
     }
 
     /// The song's artwork in a rounded square, or a music note without one.

@@ -36,13 +36,13 @@ use windows::core::{BOOL, Result, w};
 mod tray;
 
 use crate::config::{Config, Position};
-use crate::island::{Frame, Island, State};
-use crate::render::{Renderer, canvas_pixels};
+use crate::island::{Button, Frame, Island, State};
+use crate::render::{MediaView, Renderer, canvas_pixels};
 use crate::system::{
     FullscreenWatcher, WM_APPBAR, WM_GAMING_CHECK, foreground_is_minimized, fullscreen_reason,
     reduced_motion,
 };
-use crate::widgets::media::{MediaWatcher, NowPlaying, WM_MEDIA};
+use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
 
 const TIMER_COLLAPSE: usize = 1;
 /// Games often switch to fullscreen a moment after they become the
@@ -52,7 +52,10 @@ const TIMER_GAMING_RECHECK: usize = 2;
 /// Frame interval for the waveform when nothing else moves. Its small bars
 /// look smooth at 30 fps, at a fraction of the cost of the full refresh rate.
 const WAVE_FRAME_MS: u32 = 33;
-const TIMER_WAVE: usize = 3;
+/// Same for the progress bar in the expanded view, which moves about one
+/// pixel a second.
+const PROGRESS_FRAME_MS: u32 = 250;
+const TIMER_MEDIA: usize = 3;
 /// How long a paused song stays in view before the island shrinks.
 const PAUSED_LINGER_MS: u32 = 5000;
 /// Same when the player closes. Some report nothing for a moment between
@@ -103,7 +106,11 @@ struct App {
     song: Option<NowPlaying>,
     /// Where the island goes without the pointer: Compact while music plays.
     rest: State,
-    wave_timer: bool,
+    /// Interval of the running [`TIMER_MEDIA`], if any.
+    media_timer: Option<u32>,
+    /// The expanded view's button under the pointer, and the one held down.
+    hovered: Option<Button>,
+    pressed: Option<Button>,
     tray: tray::Tray,
     config: Config,
     /// Windows' animation effects are off: the island fades instead of moving.
@@ -174,7 +181,9 @@ pub fn run(config: Config) -> Result<()> {
         media,
         song: None,
         rest: State::Idle,
-        wave_timer: false,
+        media_timer: None,
+        hovered: None,
+        pressed: None,
         tray,
         config,
         reduced_motion: reduced,
@@ -243,7 +252,7 @@ impl App {
             eprintln!("[island] → {state:?}");
             self.start_animating();
         }
-        self.update_wave_timer();
+        self.update_media_timer();
     }
 
     fn set_pressed(&mut self, pressed: bool) {
@@ -295,14 +304,22 @@ impl App {
 
     fn render(&mut self) {
         let frame = self.island.frame();
-        if let Err(error) = self.renderer.draw(&frame) {
+        let song = self.song.as_ref();
+        let media = MediaView {
+            playing: song.is_some_and(|song| song.playing),
+            progress: song.and_then(|song| song.progress(now_ticks())),
+            controls: song.map(|song| song.controls).unwrap_or_default(),
+            hovered: self.hovered,
+            pressed: self.pressed,
+        };
+        if let Err(error) = self.renderer.draw(&frame, &media) {
             // The GPU device was lost or reset: rebuild everything once.
             eprintln!("[render] {error}; recreating renderer");
             match Renderer::new(self.hwnd, self.dpi) {
                 Ok(renderer) => {
                     self.renderer = renderer;
-                    self.upload_artwork();
-                    let _ = self.renderer.draw(&frame);
+                    self.upload_song();
+                    let _ = self.renderer.draw(&frame, &media);
                 }
                 Err(error) => eprintln!("[render] recreate failed: {error}"),
             }
@@ -348,7 +365,7 @@ impl App {
         }
         self.reduced_motion = on;
         self.island.set_reduced_motion(on);
-        self.update_wave_timer();
+        self.update_media_timer();
         eprintln!("[motion] {}", if on { "reduced" } else { "full" });
         self.render();
     }
@@ -381,8 +398,10 @@ impl App {
             self.animating = false;
             self.last_frame = None;
             self.tracking_mouse = false;
+            self.hovered = None;
+            self.pressed = None;
             self.region = None;
-            self.update_wave_timer();
+            self.update_media_timer();
             self.render();
         } else {
             eprintln!("[gaming] off: showing");
@@ -408,6 +427,17 @@ impl App {
     /// The song, or whether it is playing, changed.
     fn on_media_changed(&mut self) {
         let song = self.media.as_ref().and_then(MediaWatcher::now_playing);
+        if let (Some(new), Some(current)) = (&song, &self.song)
+            && new.is_same_song(current)
+        {
+            // At most the position or the buttons changed.
+            self.song = song;
+            self.update_media_timer();
+            if !self.animating && self.island.state() == State::Expanded {
+                self.render();
+            }
+            return;
+        }
         match &song {
             Some(song) if song.artwork.is_some() => eprintln!("[media] {song} (with artwork)"),
             Some(song) => eprintln!("[media] {song}"),
@@ -435,7 +465,7 @@ impl App {
             (None, Some(old)) => old.playing = false,
             (song, current) => *current = song,
         }
-        self.upload_artwork();
+        self.upload_song();
         self.show_media();
     }
 
@@ -449,15 +479,14 @@ impl App {
             .is_none()
         {
             self.song = None;
-            self.upload_artwork();
+            self.upload_song();
         }
         self.show_media();
     }
 
-    fn upload_artwork(&mut self) {
-        let artwork = self.song.as_ref().and_then(|song| song.artwork.as_deref());
-        if let Err(error) = self.renderer.set_artwork(artwork) {
-            eprintln!("[render] artwork: {error}");
+    fn upload_song(&mut self) {
+        if let Err(error) = self.renderer.set_song(self.song.as_ref()) {
+            eprintln!("[render] song: {error}");
         }
     }
 
@@ -474,34 +503,84 @@ impl App {
         if !self.tracking_mouse {
             self.set_state(self.rest);
         }
-        self.update_wave_timer();
+        self.update_media_timer();
         if !self.animating {
             self.render();
         }
     }
 
-    /// Runs the waveform timer only while the waveform is visible and moving.
-    fn update_wave_timer(&mut self) {
-        let wanted = !self.gaming && self.island.wave_is_moving();
-        if wanted == self.wave_timer {
+    /// Runs the timer only while the waveform or the progress bar is visible
+    /// and moving.
+    fn update_media_timer(&mut self) {
+        let progressing = self.island.state() == State::Expanded
+            && self
+                .song
+                .as_ref()
+                .is_some_and(|song| song.playing && song.timeline.is_some());
+        let wanted = if self.gaming {
+            None
+        } else if self.island.wave_is_moving() {
+            Some(WAVE_FRAME_MS)
+        } else if progressing {
+            Some(PROGRESS_FRAME_MS)
+        } else {
+            None
+        };
+        if wanted == self.media_timer {
             return;
         }
-        self.wave_timer = wanted;
+        self.media_timer = wanted;
         // SAFETY: timer on our own window.
         unsafe {
-            if wanted {
-                SetTimer(Some(self.hwnd), TIMER_WAVE, WAVE_FRAME_MS, None);
+            if let Some(interval) = wanted {
+                SetTimer(Some(self.hwnd), TIMER_MEDIA, interval, None);
             } else {
-                let _ = KillTimer(Some(self.hwnd), TIMER_WAVE);
+                let _ = KillTimer(Some(self.hwnd), TIMER_MEDIA);
             }
         }
     }
 
-    fn on_wave_timer(&mut self) {
-        // The frame loop already moves the waveform while springs animate.
-        if !self.animating && self.wave_timer {
+    fn on_media_timer(&mut self) {
+        // The frame loop already draws everything while springs animate.
+        if !self.animating && self.media_timer.is_some() {
             self.island.advance_wave(Instant::now());
             self.render();
+        }
+    }
+
+    /// The expanded view's button at a mouse message's position.
+    fn button_at(&self, lparam: LPARAM) -> Option<Button> {
+        if self.island.state() != State::Expanded {
+            return None;
+        }
+        let scale = self.dpi as f32 / 96.0;
+        let x = f32::from(lparam.0 as i16) / scale;
+        let y = f32::from((lparam.0 >> 16) as i16) / scale;
+        Button::at(x, y, &self.island.frame())
+    }
+
+    fn set_buttons(&mut self, hovered: Option<Button>, pressed: Option<Button>) {
+        if (hovered, pressed) == (self.hovered, self.pressed) {
+            return;
+        }
+        self.hovered = hovered;
+        self.pressed = pressed;
+        if !self.animating {
+            self.render();
+        }
+    }
+
+    fn click(&self, button: Button) {
+        let (Some(media), Some(song)) = (&self.media, &self.song) else {
+            return;
+        };
+        let (enabled, command) = match button {
+            Button::Previous => (song.controls.previous, Command::Previous),
+            Button::PlayPause => (song.controls.play_pause, Command::PlayPause),
+            Button::Next => (song.controls.next, Command::Next),
+        };
+        if enabled {
+            media.send(command);
         }
     }
 
@@ -586,9 +665,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             if app.island.state() == State::Idle {
                 app.set_state(State::Compact);
             }
+            app.set_buttons(app.button_at(lparam), app.pressed);
         }),
         WM_MOUSELEAVE => with_app(|app| {
             app.tracking_mouse = false;
+            app.set_buttons(None, None);
             // SAFETY: one-shot timer on our own window.
             unsafe {
                 SetTimer(
@@ -623,7 +704,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             app.check_gaming();
         }),
         WM_MEDIA => with_app(App::on_media_changed),
-        WM_TIMER if wparam.0 == TIMER_WAVE => with_app(App::on_wave_timer),
+        WM_TIMER if wparam.0 == TIMER_MEDIA => with_app(App::on_media_timer),
         WM_TIMER if wparam.0 == TIMER_LINGER => with_app(|app| {
             // SAFETY: cancels our own timer.
             unsafe {
@@ -642,8 +723,19 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             Some(())
         }
-        WM_LBUTTONDOWN => with_app(|app| app.set_pressed(true)),
+        WM_LBUTTONDOWN => with_app(|app| match app.button_at(lparam) {
+            Some(button) => app.set_buttons(app.hovered, Some(button)),
+            None => app.set_pressed(true),
+        }),
         WM_LBUTTONUP => with_app(|app| {
+            if let Some(button) = app.pressed {
+                // Like any button: releasing elsewhere cancels the click.
+                if app.button_at(lparam) == Some(button) {
+                    app.click(button);
+                }
+                app.set_buttons(app.hovered, None);
+                return;
+            }
             app.set_pressed(false);
             let next = if app.island.state() == State::Expanded {
                 State::Compact

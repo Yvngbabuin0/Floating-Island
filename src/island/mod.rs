@@ -1,8 +1,7 @@
 //! Island state machine: Idle → Compact → Expanded → Split.
 //!
 //! The state machine decides the target shape and content; the springs in
-//! [`crate::anim`] move the current values towards it. M1 uses placeholder
-//! content only.
+//! [`crate::anim`] move the current values towards it.
 
 use std::time::{Duration, Instant};
 
@@ -82,7 +81,7 @@ impl State {
     }
 }
 
-/// Which placeholder content is shown.
+/// Which content is shown.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content {
     None,
@@ -119,6 +118,41 @@ impl Frame {
             self.center_x + w / 2.0,
             cy + h / 2.0,
         )
+    }
+}
+
+/// The buttons in the expanded view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Previous,
+    PlayPause,
+    Next,
+}
+
+impl Button {
+    pub const ALL: [Button; 3] = [Button::Previous, Button::PlayPause, Button::Next];
+    /// Radius of the area that reacts to the pointer, in DIPs.
+    pub const RADIUS: f32 = 19.0;
+
+    /// Center of the button in canvas DIPs.
+    pub fn center(self, frame: &Frame) -> (f32, f32) {
+        let offset = match self {
+            Button::Previous => -60.0,
+            Button::PlayPause => 0.0,
+            Button::Next => 60.0,
+        };
+        (frame.center_x + offset, frame.top + 146.0)
+    }
+
+    /// The button at a point of the canvas, if the expanded view shows one.
+    pub fn at(x: f32, y: f32, frame: &Frame) -> Option<Button> {
+        if frame.content != Content::Expanded {
+            return None;
+        }
+        Button::ALL.into_iter().find(|button| {
+            let (cx, cy) = button.center(frame);
+            (x - cx).hypot(y - cy) <= Button::RADIUS
+        })
     }
 }
 
@@ -558,6 +592,30 @@ mod tests {
         island.advance_wave(now);
         island.advance_wave(now + Duration::from_millis(50));
         assert_eq!(before, island.frame().wave);
+    }
+
+    #[test]
+    fn buttons_react_only_in_the_expanded_view() {
+        let mut island = Island::default();
+        let (x, y) = Button::Next.center(&island.frame());
+        assert_eq!(Button::at(x, y, &island.frame()), None);
+
+        let mut now = Instant::now();
+        island.set_state(State::Expanded, now);
+        for _ in 0..400 {
+            now += Duration::from_millis(7);
+            island.tick(0.007, now);
+        }
+        let frame = island.frame();
+        for button in Button::ALL {
+            let (x, y) = button.center(&frame);
+            assert_eq!(Button::at(x, y, &frame), Some(button));
+            assert_eq!(Button::at(x, y + Button::RADIUS + 1.0, &frame), None);
+            // Inside the island, not cut off by its edge.
+            assert!(y + Button::RADIUS < frame.top + frame.height);
+        }
+        // Halfway between two buttons there is none.
+        assert_eq!(Button::at(x - 30.0, y, &frame), None);
     }
 
     #[test]
