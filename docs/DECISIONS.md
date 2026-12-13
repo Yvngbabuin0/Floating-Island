@@ -206,7 +206,22 @@ Now it is set about once per animation, big enough for the whole movement, and
 exactly when it stops. Meanwhile the extra room answers `HTTRANSPARENT`, so
 the pointer doesn't count as being over the island there.
 
+## 2026-12-13 — Versions and installer
+
+- SemVer, starting at 0.1.0. `Cargo.toml` is the only source of the version. A
+  `v*` tag on `main` builds a draft release (see CONTRIBUTING.md).
+- Inno Setup: one `.exe`, installed per user, so it needs no administrator
+  rights. A portable zip can't start with Windows or uninstall itself, and MSIX
+  needs a certificate.
+- Starting with Windows is offered on the first install only, unticked. Updates
+  never touch it, so they can't undo what the user chose since then.
+- The installer closes the island by message instead of killing it, so Windows
+  gets its volume popup back. Uninstalling keeps `%APPDATA%\FloatingIsland`.
+- The C runtime is linked statically: a clean Windows may not have
+  `VCRUNTIME140.dll`.
+- Only one island runs per session. A named mutex tells the second one to exit.
+- The installer isn't signed, so SmartScreen may warn about it.
+
 ## Pending
 
-- Versioning scheme and release process.
 - License.

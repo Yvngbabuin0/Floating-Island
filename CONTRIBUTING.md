@@ -87,6 +87,32 @@ trailers. Claude must not appear as an author or contributor.
 | `develop` | **Squash and merge.** The PR title becomes the commit message. |
 | `main` | **Merge commit** from `develop`, so releases stay traceable. |
 
+## Versions and releases
+
+Versions follow [SemVer](https://semver.org): `MAJOR.MINOR.PATCH`. Until 1.0.0,
+a new minor version may change the config file in incompatible ways. The only
+place to set the version is `Cargo.toml`; the executable and the installer take
+it from there.
+
+To release a version:
+
+1. Set it in `Cargo.toml` through a PR to `develop`.
+2. Open a PR from `develop` to `main` and merge it.
+3. Tag `main` with `v<version>` and push the tag. The Release workflow builds
+   the installer and leaves it in a draft release.
+4. Install it, check it, and publish the draft.
+
+To build the installer locally, with
+[Inno Setup 6](https://jrsoftware.org/isinfo.php)
+(`winget install JRSoftware.InnoSetup`):
+
+```powershell
+cargo build --release
+powershell -ExecutionPolicy Bypass -File installer\build.ps1
+```
+
+It ends up in `target\installer`.
+
 ## Performance rules
 
 Read the performance rules in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#performance-rules).

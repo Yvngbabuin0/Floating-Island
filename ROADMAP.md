@@ -71,7 +71,7 @@ Only the pill and its motion. No real data.
 ## M6 — v1.0 release
 
 - [x] Performance pass against the budgets in ARCHITECTURE.md
-- [ ] Installer and versioning scheme (to be decided)
+- [x] Installer and versioning scheme
 - [ ] User-facing README with screenshots
 
 ## Later (post v1)
