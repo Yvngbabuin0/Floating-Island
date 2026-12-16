@@ -75,6 +75,16 @@ pub enum Style {
     Glass,
 }
 
+impl Style {
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Solid => "solid",
+            Style::Glass => "glass",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Animation {
@@ -101,6 +111,17 @@ pub enum Preset {
 }
 
 impl Preset {
+    pub const ALL: [Preset; 3] = [Preset::Smooth, Preset::Snappy, Preset::Bouncy];
+
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Smooth => "smooth",
+            Preset::Snappy => "snappy",
+            Preset::Bouncy => "bouncy",
+        }
+    }
+
     pub fn spring(self) -> SpringConfig {
         match self {
             Preset::Smooth => SpringConfig::smooth(),
@@ -168,6 +189,82 @@ pub fn path() -> Option<PathBuf> {
     )
 }
 
+/// Writes the config file, keeping the comments of the default one.
+pub fn save(config: &Config) -> io::Result<()> {
+    let path = path().ok_or_else(|| io::Error::other("APPDATA is not set"))?;
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(&path, to_toml(config))
+}
+
+/// The default config file with `config`'s values in place of its own.
+fn to_toml(config: &Config) -> String {
+    let mut section = "";
+    let mut text = String::with_capacity(DEFAULT_CONFIG.len());
+    for line in DEFAULT_CONFIG.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name;
+        }
+        let value = trimmed
+            .split_once('=')
+            .filter(|_| !trimmed.starts_with('#'))
+            .and_then(|(key, _)| value_of(config, section, key.trim()));
+        match value {
+            Some(value) => {
+                let key = trimmed.split_once('=').map_or("", |(key, _)| key.trim());
+                text.push_str(&format!("{key} = {value}"));
+            }
+            None => text.push_str(line),
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// A value as TOML, by section and key.
+fn value_of(config: &Config, section: &str, key: &str) -> Option<String> {
+    let number = |value: f32| {
+        if value.fract() == 0.0 {
+            format!("{value:.0}")
+        } else {
+            value.to_string()
+        }
+    };
+    let quoted = |name: &str| format!("\"{name}\"");
+    let features = &config.features;
+    Some(match (section, key) {
+        ("position", "offset_x") => number(config.position.offset_x),
+        ("position", "offset_y") => number(config.position.offset_y),
+        ("appearance", "style") => quoted(config.appearance.style.name()),
+        ("animation", "expand") => quoted(config.animation.expand.name()),
+        ("animation", "collapse") => quoted(config.animation.collapse.name()),
+        ("behavior", "collapse_delay_ms") => config.behavior.collapse_delay_ms.to_string(),
+        ("expanded", "widgets") => {
+            let names: Vec<String> = config
+                .expanded
+                .widgets
+                .iter()
+                .map(|w| quoted(w.name()))
+                .collect();
+            format!("[{}]", names.join(", "))
+        }
+        ("expanded", "hide_idle_player") => config.expanded.hide_idle_player.to_string(),
+        ("features", "gaming_mode") => features.gaming_mode.to_string(),
+        ("features", "media") => features.media.to_string(),
+        ("features", "volume") => features.volume.to_string(),
+        ("features", "brightness") => features.brightness.to_string(),
+        ("features", "battery") => features.battery.to_string(),
+        ("features", "microphone") => features.microphone.to_string(),
+        ("features", "hide_windows_popup") => features.hide_windows_popup.to_string(),
+        _ => return None,
+    })
+}
+
 /// Reads the config file, creating it on first run. Never fails: any problem
 /// is logged and the defaults are used.
 pub fn load() -> Config {
@@ -226,6 +323,27 @@ mod tests {
     #[test]
     fn empty_file_uses_defaults() {
         assert_eq!(parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn writing_keeps_the_comments_and_reads_back() {
+        assert_eq!(
+            to_toml(&Config::default()),
+            DEFAULT_CONFIG.replace("\r\n", "\n")
+        );
+        let mut config = Config::default();
+        config.position.offset_x = -12.5;
+        config.position.offset_y = 30.0;
+        config.appearance.style = Style::Glass;
+        config.animation.expand = Preset::Bouncy;
+        config.behavior.collapse_delay_ms = 600;
+        config.expanded.widgets = vec![Widget::Shelf];
+        config.expanded.hide_idle_player = true;
+        config.features.microphone = false;
+        let text = to_toml(&config);
+        assert_eq!(parse(&text).unwrap(), config);
+        assert!(text.contains("# Spring presets"));
+        assert!(text.contains("offset_x = -12.5\noffset_y = 30\n"));
     }
 
     #[test]

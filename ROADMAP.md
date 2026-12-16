@@ -112,7 +112,7 @@ another app later, and the shelf never holds the files themselves, only links.
 
 - [x] Choose which widgets show in the expanded view, and their order, and
       leave the player out while nothing plays
-- [ ] A small settings window instead of editing the TOML file by hand
+- [x] A small settings window instead of editing the TOML file by hand
 
 **Exit:** every option in the config file can be changed from the window.
 

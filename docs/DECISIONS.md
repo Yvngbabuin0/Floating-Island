@@ -336,3 +336,18 @@ no taskbar button. So it restores itself, unless gaming mode hid it.
   player shows, so clicking the island always opens something.
 - Without the shelf in the list, files dragged over the island aren't
   taken.
+
+## 2026-12-17 — The settings window
+
+- Drawn with Direct2D in the island's dark style, as rows of cards like
+  Windows 11's Settings: switches, segmented choices, and − / + for numbers.
+  A plain window with a dark title bar, on the island's thread.
+- It edits a copy of the config. **Save and restart** writes the file and
+  restarts the island: most options (the watchers, the style, gaming mode)
+  are only read at startup, and restarting takes about 150 ms. The new
+  island gets `--after <pid>` and waits for the old one to quit, so the
+  hotkey and the single-instance mutex are free.
+- The file is written from the default one, with the values replaced, so
+  its comments stay. Comments the user added by hand are lost.
+- Keyboard: Enter saves and Escape closes; the controls themselves only
+  take the mouse for now.

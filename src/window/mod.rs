@@ -41,6 +41,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
+mod settings;
 mod shelf;
 mod tray;
 
@@ -1652,6 +1653,11 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 }
                 Some(tray::Command::StopTimer) => {
                     with_app(App::stop_timer);
+                }
+                Some(tray::Command::Settings) => {
+                    if let Some(config) = with_app(|app| app.config.clone()) {
+                        settings::open(&config);
+                    }
                 }
                 Some(tray::Command::OpenConfig) => tray::open_config(),
                 Some(tray::Command::ToggleStartWithWindows) => tray::toggle_start_with_windows(),

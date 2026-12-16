@@ -60,15 +60,21 @@ stay in `%APPDATA%\FloatingIsland`; delete that folder to remove them too.
 - **Scroll** over the island to change the monitor's brightness.
 - **Next to the clock** there is a pill icon, maybe under the "Show
   hidden icons" arrow. Its menu has **Timer** (1 to 60 minutes),
-  **Stopwatch**, **Stop timer** while one runs, **Open config**, **Start with
+  **Stopwatch**, **Stop timer** while one runs, **Settings…**, **Open config
+  file**, **Start with
   Windows** and **Quit**.
 - **Click** the island to close the "Time's up" message.
 - **Ctrl+Alt+Q** also quits.
 
 ## Settings
 
-**Open config** in the icon's menu opens the settings file. Save it, then quit
-and open the island again to apply the changes.
+**Settings…** in the icon's menu opens a window with every option. **Save
+and restart** writes them and restarts the island, which takes a moment.
+
+![The settings window](docs/images/settings.png)
+
+The options live in a text file, which **Open config file** opens. After
+editing it, quit and open the island again to apply the changes.
 
 | Section | Key | Default | What it does |
 |---|---|---|---|
