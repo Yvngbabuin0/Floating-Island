@@ -26,7 +26,8 @@ gaming_mode = true
 media = true
 # Show the volume for a moment when it changes.
 volume = true
-# Show the brightness when its keys are pressed (laptops only).
+# Show the brightness when its keys are pressed (laptops), and change the
+# monitor's brightness with the mouse wheel over the island (DDC/CI).
 brightness = true
 # Show the battery when the charger is connected or removed, and at 20% and 10%.
 battery = true

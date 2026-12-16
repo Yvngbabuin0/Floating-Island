@@ -18,7 +18,8 @@ fullscreen.
 
 Also:
 
-- **Brightness**, when you press its keys on a laptop.
+- **Brightness**: on a laptop, when you press its keys. On a monitor, scroll
+  the mouse wheel over the island to change it.
 - **Battery**, when you connect or remove the charger, and at 20% and 10%.
 - **Gaming mode**: it hides while a fullscreen app or game is in front.
 
@@ -41,6 +42,7 @@ stay in `%APPDATA%\FloatingIsland`; delete that folder to remove them too.
 
 - **Click** the island to expand it, and click it again or move the pointer
   away to shrink it.
+- **Scroll** over the island to change the monitor's brightness.
 - **Next to the clock** there is a pill icon, maybe under the "Show
   hidden icons" arrow. Its menu has **Open config**, **Start with Windows** and
   **Quit**.
@@ -59,7 +61,7 @@ and open the island again to apply the changes.
 | `features` | `gaming_mode` | `true` | Hide in fullscreen apps and games |
 | `features` | `media` | `true` | Show what is playing |
 | `features` | `volume` | `true` | Show the volume when it changes |
-| `features` | `brightness` | `true` | Show the brightness when it changes (laptops) |
+| `features` | `brightness` | `true` | Show the brightness, and change the monitor's with the wheel |
 | `features` | `battery` | `true` | Show battery events |
 | `features` | `hide_windows_popup` | `true` | Hide the Windows popup for what the island shows instead |
 
@@ -69,7 +71,9 @@ runs with all the defaults and doesn't touch the file.
 ## Known limits
 
 - It only appears on the main monitor.
-- It doesn't show the brightness of external monitors.
+- The wheel only changes monitors that accept DDC/CI. Most do, but some have it
+  off in their own menu. It doesn't follow changes made with the monitor's
+  buttons until you scroll again.
 - Brightness and battery haven't been tried on a real laptop yet. If something
   fails, please [open an issue](https://github.com/Yvngbabuin0/Floating-Island/issues).
 

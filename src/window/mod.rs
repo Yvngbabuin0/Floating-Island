@@ -28,10 +28,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
     SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    TranslateMessage, WHEEL_DELTA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST,
+    WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, Result, w};
 
@@ -50,6 +50,7 @@ use crate::widgets::artwork::Artwork;
 use crate::widgets::battery::{Battery, BatteryWatcher, WM_BATTERY};
 use crate::widgets::brightness::{BrightnessWatcher, WM_BRIGHTNESS};
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
+use crate::widgets::monitor::{MonitorBrightness, WM_MONITOR_BRIGHTNESS};
 use crate::widgets::volume::{Volume, VolumeWatcher, WM_VOLUME, WM_VOLUME_DEVICE};
 
 const TIMER_COLLAPSE: usize = 1;
@@ -145,6 +146,12 @@ struct App {
     brightness_watcher: Option<BrightnessWatcher>,
     /// The last known brightness, from 0 to 100.
     brightness: Option<u32>,
+    /// `None` when turned off in the config.
+    monitor: Option<MonitorBrightness>,
+    /// The last brightness set with the wheel, from 0 to 100.
+    monitor_brightness: Option<u32>,
+    /// Wheel movement still short of a notch.
+    wheel: i32,
     /// `None` when turned off in the config.
     battery_watcher: Option<BatteryWatcher>,
     /// The last known battery status; `None` without a battery.
@@ -243,6 +250,12 @@ pub fn run(config: Config) -> Result<()> {
         volume: None,
         brightness_watcher: brightness,
         brightness: None,
+        monitor: config
+            .features
+            .brightness
+            .then(|| MonitorBrightness::new(hwnd)),
+        monitor_brightness: None,
+        wheel: 0,
         battery_watcher: battery,
         battery: Battery::read(),
         reported: None,
@@ -694,6 +707,37 @@ impl App {
         }
     }
 
+    /// The wheel turned over the island: changes the monitor's brightness.
+    fn on_wheel(&mut self, delta: i32) {
+        // Invisible in the expanded view, so not changed there either.
+        if self.gaming || self.island.state() == State::Expanded {
+            self.wheel = 0;
+            return;
+        }
+        let Some(monitor) = &mut self.monitor else {
+            return;
+        };
+        // Touchpads send fractions of a notch.
+        self.wheel += delta;
+        let notches = self.wheel / WHEEL_DELTA as i32;
+        self.wheel %= WHEEL_DELTA as i32;
+        if notches != 0 {
+            monitor.step(notches);
+        }
+    }
+
+    /// The monitor's brightness, as the wheel just set it.
+    fn on_monitor_brightness(&mut self, percent: u32) {
+        let before = self.monitor_brightness.replace(percent).unwrap_or(percent);
+        if self.gaming || self.island.state() == State::Expanded {
+            return;
+        }
+        let report = self.report(Level::Brightness(before), Level::Brightness(percent));
+        #[cfg(debug_assertions)]
+        eprintln!("[monitor] {percent}%");
+        self.show_level(report);
+    }
+
     /// The power status may have changed.
     fn on_battery(&mut self) {
         // Windows sends some of these messages without asking for them.
@@ -1123,6 +1167,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MEDIA => with_app(App::on_media_changed),
         WM_VOLUME => with_app(|app| app.on_volume_changed(Volume::from_message(wparam, lparam))),
         WM_VOLUME_DEVICE => with_app(App::on_volume_device_changed),
+        WM_MOUSEWHEEL => with_app(|app| app.on_wheel(i32::from((wparam.0 >> 16) as i16))),
+        WM_MONITOR_BRIGHTNESS => with_app(|app| app.on_monitor_brightness(wparam.0 as u32)),
         WM_BRIGHTNESS => with_app(|app| app.on_brightness(wparam.0 as u32, lparam.0 != 0)),
         WM_POWERBROADCAST => {
             // SAFETY: posts to our own window. This message is sent, not
