@@ -192,6 +192,18 @@ pub enum Widget {
     Shelf,
 }
 
+impl Widget {
+    pub const ALL: [Widget; 2] = [Widget::Player, Widget::Shelf];
+
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Widget::Player => "player",
+            Widget::Shelf => "shelf",
+        }
+    }
+}
+
 /// Where the pieces of the expanded view go, top to bottom.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Layout {

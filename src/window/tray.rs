@@ -39,6 +39,7 @@ const CMD_OPEN_CONFIG: usize = 1;
 const CMD_QUIT: usize = 2;
 const CMD_START_WITH_WINDOWS: usize = 3;
 const CMD_STOPWATCH: usize = 4;
+const CMD_SETTINGS: usize = 6;
 const CMD_STOP_TIMER: usize = 5;
 /// Plus the index in [`PRESETS`].
 const CMD_TIMER: usize = 100;
@@ -49,6 +50,7 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// What the user picked in the tray menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Settings,
     /// A countdown of this many minutes.
     Timer(u32),
     Stopwatch,
@@ -168,7 +170,8 @@ pub fn show_menu(hwnd: HWND, timing: bool) -> Option<Command> {
             let _ = AppendMenuW(menu, MF_STRING, CMD_STOP_TIMER, w!("Stop timer"));
         }
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, w!("Open config"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings…"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, w!("Open config file"));
         let startup = if startup::is_enabled() {
             MF_CHECKED
         } else {
@@ -206,6 +209,7 @@ pub fn show_menu(hwnd: HWND, timing: bool) -> Option<Command> {
             n if (CMD_TIMER..CMD_TIMER + PRESETS.len()).contains(&n) => {
                 Some(Command::Timer(PRESETS[n - CMD_TIMER]))
             }
+            CMD_SETTINGS => Some(Command::Settings),
             CMD_OPEN_CONFIG => Some(Command::OpenConfig),
             CMD_START_WITH_WINDOWS => Some(Command::ToggleStartWithWindows),
             CMD_QUIT => Some(Command::Quit),

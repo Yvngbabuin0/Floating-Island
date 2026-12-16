@@ -1,5 +1,6 @@
 # Floating Island configuration.
-# Changes apply the next time the island starts.
+# Changes apply the next time the island starts. Settings… in the tray
+# menu changes these too, and restarts the island.
 
 [position]
 # Moves the island from the top center of the primary monitor, in DIPs
