@@ -1,14 +1,30 @@
 //! Direct2D drawing: squircle geometry, the "gooey" split effect and text.
 //!
-//! One DirectComposition surface covers the window canvas. Each frame the
-//! surface is cleared and the island is drawn from a [`Frame`]: the shape,
-//! then the content, blurred and faded, clipped to the shape.
+//! Two Windows.UI.Composition surfaces cover the window canvas: the island's
+//! shape and its content. The shape is only a mask: the visible fill is a
+//! color cut out with it, and so is the glass style, a blur of what is behind
+//! the window that Windows draws by itself. Each frame the island is drawn
+//! from a [`Frame`]; the shape only when it changed, then the content,
+//! blurred and faded, clipped to the shape. Without glass the mask isn't
+//! needed, and the shape is drawn under the content in a single pass, which
+//! costs half as much.
 
+mod mask;
 mod squircle;
 mod text;
 
+use std::cell::OnceCell;
 use std::mem::ManuallyDrop;
 
+use windows::Graphics::DirectX::{DirectXAlphaMode, DirectXPixelFormat};
+use windows::Graphics::SizeInt32;
+use windows::System::DispatcherQueueController;
+use windows::UI::Color;
+use windows::UI::Composition::Desktop::DesktopWindowTarget;
+use windows::UI::Composition::{
+    CompositionBrush, CompositionColorBrush, CompositionDrawingSurface, CompositionStretch,
+    Compositor, ContainerVisual, SpriteVisual,
+};
 use windows::Win32::Foundation::{HMODULE, HWND, POINT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT,
@@ -16,16 +32,17 @@ use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
 };
 use windows::Win32::Graphics::Direct2D::{
-    CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-    D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL, D2D1_BITMAP_BRUSH_PROPERTIES1,
-    D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_OPTIONS_TARGET,
-    D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND, D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT,
-    D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE,
-    D2D1_EXTEND_MODE_CLAMP, D2D1_FACTORY_TYPE_SINGLE_THREADED,
-    D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
-    D2D1_PROPERTY_TYPE_BOOL, D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_MATRIX_5X4,
-    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
+    CLSID_D2D1ColorMatrix, CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_ALIASED,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_ARC_SEGMENT, D2D1_ARC_SIZE_LARGE, D2D1_ARC_SIZE_SMALL,
+    D2D1_BITMAP_BRUSH_PROPERTIES1, D2D1_BITMAP_OPTIONS_CANNOT_DRAW, D2D1_BITMAP_OPTIONS_NONE,
+    D2D1_BITMAP_OPTIONS_TARGET, D2D1_BITMAP_PROPERTIES1, D2D1_CAP_STYLE_ROUND,
+    D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, D2D1_COLORMATRIX_PROP_COLOR_MATRIX,
+    D2D1_DEVICE_CONTEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_EXTEND_MODE_CLAMP,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION,
+    D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_INTERPOLATION_MODE_LINEAR,
+    D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1, D2D1_PROPERTY_TYPE_BOOL,
+    D2D1_PROPERTY_TYPE_FLOAT, D2D1_PROPERTY_TYPE_MATRIX_5X4, D2D1_ROUNDED_RECT,
+    D2D1_STROKE_STYLE_PROPERTIES1, D2D1_SWEEP_DIRECTION_CLOCKWISE,
     D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap1, ID2D1BitmapBrush1,
     ID2D1Brush, ID2D1CommandList, ID2D1Device, ID2D1DeviceContext, ID2D1Effect, ID2D1Factory1,
     ID2D1Geometry, ID2D1PathGeometry1, ID2D1SolidColorBrush, ID2D1StrokeStyle1,
@@ -36,15 +53,16 @@ use windows::Win32::Graphics::Direct3D::{
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device,
 };
-use windows::Win32::Graphics::DirectComposition::{
-    DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionSurface,
-    IDCompositionTarget, IDCompositionVisual2,
-};
-use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM,
-};
+use windows::Win32::Graphics::Dwm::{DWMWA_USE_HOSTBACKDROPBRUSH, DwmSetWindowAttribute};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Dxgi::{IDXGIDevice, IDXGISurface};
-use windows::core::{Interface, Result};
+use windows::Win32::System::WinRT::Composition::{
+    ICompositionDrawingSurfaceInterop, ICompositorDesktopInterop, ICompositorInterop,
+};
+use windows::Win32::System::WinRT::{
+    CreateDispatcherQueueController, DQTAT_COM_NONE, DQTYPE_THREAD_CURRENT, DispatcherQueueOptions,
+};
+use windows::core::{BOOL, Interface, Result};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::island::swap::Look;
@@ -71,7 +89,15 @@ const GOO_THRESHOLD: f32 = 0.4;
 /// Below this opacity the content is not drawn at all.
 const MIN_OPACITY: f32 = 0.002;
 
+/// The shape: the solid style's fill, and the mask of the glass.
 const ISLAND_COLOR: D2D1_COLOR_F = rgba(0.0, 0.0, 0.0, 1.0);
+/// The tint over the blur of the glass style, dark enough for white text.
+const GLASS_TINT: Color = Color {
+    A: 128,
+    R: 0,
+    G: 0,
+    B: 0,
+};
 const GREEN: D2D1_COLOR_F = rgba(0.3, 0.85, 0.45, 1.0);
 const RED: D2D1_COLOR_F = rgba(1.0, 0.32, 0.28, 1.0);
 const TRANSPARENT: D2D1_COLOR_F = rgba(0.0, 0.0, 0.0, 0.0);
@@ -101,10 +127,23 @@ pub struct Renderer {
     factory: ID2D1Factory1,
     _d2d_device: ID2D1Device,
     dc: ID2D1DeviceContext,
-    dcomp: IDCompositionDesktopDevice,
-    target: Option<IDCompositionTarget>,
-    _visual: IDCompositionVisual2,
-    surface: IDCompositionSurface,
+    hwnd: HWND,
+    target: Option<DesktopWindowTarget>,
+    /// The island's shape, opaque. Only redrawn when it changes.
+    shape: CompositionDrawingSurface,
+    /// Everything on the island: artwork, text, buttons and levels.
+    content: CompositionDrawingSurface,
+    /// The fill's color, cut out with the shape.
+    fill: CompositionColorBrush,
+    /// The blur of what is behind, cut out with the shape.
+    glass: SpriteVisual,
+    /// Whether the glass style is on.
+    glass_on: bool,
+    visuals: [SpriteVisual; 3],
+    /// What `shape` holds, to skip drawing it again.
+    drawn_shape: Option<ShapeKey>,
+    /// `content` is known to be empty, so it needn't be cleared again.
+    content_empty: bool,
     brush: ID2D1SolidColorBrush,
     blur: ID2D1Effect,
     /// Blurs for the artwork and the text while the song changes. Each needs
@@ -122,9 +161,10 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    pub fn new(hwnd: HWND, dpi: u32) -> Result<Self> {
+    pub fn new(hwnd: HWND, dpi: u32, glass: bool) -> Result<Self> {
         let d3d = create_d3d_device()?;
         let dxgi: IDXGIDevice = d3d.cast()?;
+        dispatcher_queue()?;
 
         // SAFETY: plain factory and device creation; every argument is a
         // valid interface or constant, and errors are returned as `Result`.
@@ -134,10 +174,59 @@ impl Renderer {
             let d2d_device = factory.CreateDevice(&dxgi)?;
             let dc = d2d_device.CreateDeviceContext(D2D1_DEVICE_CONTEXT_OPTIONS_NONE)?;
 
-            let dcomp: IDCompositionDesktopDevice = DCompositionCreateDevice2(&d2d_device)?;
-            let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
-            let visual: IDCompositionVisual2 = dcomp.CreateVisual()?;
-            target.SetRoot(&visual)?;
+            let compositor = Compositor::new()?;
+            let target = compositor
+                .cast::<ICompositorDesktopInterop>()?
+                .CreateDesktopWindowTarget(hwnd, true)?;
+            let graphics = compositor
+                .cast::<ICompositorInterop>()?
+                .CreateGraphicsDevice(&d2d_device)?;
+            let (width, height) = canvas_pixels(dpi as f32);
+            let size = SizeInt32 {
+                Width: width as i32,
+                Height: height as i32,
+            };
+            let new_surface = || {
+                graphics.CreateDrawingSurface2(
+                    size,
+                    DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                    DirectXAlphaMode::Premultiplied,
+                )
+            };
+            let shape = new_surface()?;
+            let content = new_surface()?;
+
+            let surface_brush = |surface: &CompositionDrawingSurface| -> Result<CompositionBrush> {
+                let brush = compositor.CreateSurfaceBrushWithSurface(surface)?;
+                brush.SetStretch(CompositionStretch::None)?;
+                brush.cast()
+            };
+            let masked = |source: &CompositionBrush| -> Result<CompositionBrush> {
+                let brush = compositor.CreateMaskBrush()?;
+                brush.SetSource(source)?;
+                brush.SetMask(&surface_brush(&shape)?)?;
+                brush.cast()
+            };
+            let fill = compositor.CreateColorBrushWithColor(GLASS_TINT)?;
+            let glass_brush = compositor
+                .CreateEffectFactory(&mask::AlphaMask::create())?
+                .CreateBrush()?;
+            glass_brush
+                .SetSourceParameter(&mask::SOURCE.into(), &compositor.CreateHostBackdropBrush()?)?;
+            glass_brush.SetSourceParameter(&mask::MASK.into(), &surface_brush(&shape)?)?;
+            let visuals = [
+                compositor.CreateSpriteVisual()?,
+                compositor.CreateSpriteVisual()?,
+                compositor.CreateSpriteVisual()?,
+            ];
+            visuals[0].SetBrush(&glass_brush)?;
+            visuals[1].SetBrush(&masked(&fill.cast()?)?)?;
+            visuals[2].SetBrush(&surface_brush(&content)?)?;
+            let root: ContainerVisual = compositor.CreateContainerVisual()?;
+            for visual in &visuals {
+                root.Children()?.InsertAtTop(visual)?;
+            }
+            target.SetRoot(&root)?;
 
             let brush = dc.CreateSolidColorBrush(&ISLAND_COLOR, None)?;
             // ClearType needs an opaque background, which a layer doesn't have.
@@ -163,19 +252,20 @@ impl Renderer {
                 None,
             )?;
 
-            let dpi = dpi as f32;
-            let surface = create_surface(&dcomp, dpi)?;
-            visual.SetContent(&surface)?;
-            dcomp.Commit()?;
-
             let mut renderer = Self {
                 factory,
                 _d2d_device: d2d_device,
                 dc,
-                dcomp,
+                hwnd,
                 target: Some(target),
-                _visual: visual,
-                surface,
+                shape,
+                content,
+                glass: visuals[0].clone(),
+                glass_on: false,
+                fill,
+                visuals,
+                drawn_shape: None,
+                content_empty: false,
                 brush,
                 blur,
                 artwork_blur,
@@ -185,8 +275,10 @@ impl Renderer {
                 round_ends,
                 artwork: None,
                 text: Text::new()?,
-                dpi,
+                dpi: dpi as f32,
             };
+            renderer.size_visuals()?;
+            renderer.set_glass(glass)?;
             renderer.set_text(None)?;
             Ok(renderer)
         }
@@ -196,21 +288,50 @@ impl Renderer {
     /// has to happen before creating a replacement.
     pub fn detach(&mut self) {
         self.target = None;
-        // SAFETY: plain call; it fails harmlessly if the device is lost.
-        unsafe {
-            let _ = self.dcomp.Commit();
-        }
     }
 
-    /// Recreates the surface for a new DPI.
+    /// Resizes the surfaces for a new DPI.
     pub fn set_dpi(&mut self, dpi: u32) -> Result<()> {
         self.dpi = dpi as f32;
-        self.surface = create_surface(&self.dcomp, self.dpi)?;
-        // SAFETY: the visual and surface belong to this DirectComposition device.
-        unsafe {
-            self._visual.SetContent(&self.surface)?;
-            self.dcomp.Commit()
+        let (width, height) = canvas_pixels(self.dpi);
+        let size = SizeInt32 {
+            Width: width as i32,
+            Height: height as i32,
+        };
+        self.shape.Resize(size)?;
+        self.content.Resize(size)?;
+        self.drawn_shape = None;
+        self.content_empty = false;
+        self.size_visuals()
+    }
+
+    fn size_visuals(&self) -> Result<()> {
+        let (width, height) = canvas_pixels(self.dpi);
+        for visual in &self.visuals {
+            visual.SetSize(windows_numerics::Vector2::new(width as f32, height as f32))?;
         }
+        Ok(())
+    }
+
+    /// Switches between the solid style and glass.
+    pub fn set_glass(&mut self, on: bool) -> Result<()> {
+        let attribute = BOOL::from(on);
+        // SAFETY: sets one BOOL attribute on our own window.
+        unsafe {
+            DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_USE_HOSTBACKDROPBRUSH,
+                (&raw const attribute).cast(),
+                size_of::<BOOL>() as u32,
+            )?;
+        }
+        self.glass_on = on;
+        self.drawn_shape = None;
+        self.content_empty = false;
+        // Without glass the shape is drawn with the content.
+        self.glass.SetIsVisible(on)?;
+        self.visuals[1].SetIsVisible(on)?;
+        self.fill.SetColor(GLASS_TINT)
     }
 
     /// The title and artist to draw from now on.
@@ -260,25 +381,59 @@ impl Renderer {
     }
 
     pub fn draw(&mut self, frame: &Frame, media: &View) -> Result<()> {
+        let shape = self.island_geometry(frame)?;
+        if !self.glass_on {
+            return self.paint(&self.content, |island, _, bitmap| {
+                self.paint_shape(frame, &shape, island, bitmap)?;
+                self.paint_content(frame, media, &shape, island, bitmap)
+            });
+        }
+        let key = ShapeKey::of(frame, self.dpi);
+        if self.drawn_shape != Some(key) {
+            // Unknown if drawing it fails halfway.
+            self.drawn_shape = None;
+            self.paint(&self.shape, |island, _, bitmap| {
+                self.paint_shape(frame, &shape, island, bitmap)
+            })?;
+            self.drawn_shape = Some(key);
+        }
+        // While it fades out and in, the content is often invisible.
+        let empty = !has_content(frame, media);
+        if empty && self.content_empty {
+            return Ok(());
+        }
+        self.content_empty = false;
+        self.paint(&self.content, |island, _, bitmap| {
+            self.paint_content(frame, media, &shape, island, bitmap)
+        })?;
+        self.content_empty = empty;
+        Ok(())
+    }
+
+    /// Clears one surface and draws on it, with the island's transform.
+    fn paint(
+        &self,
+        surface: &CompositionDrawingSurface,
+        body: impl FnOnce(Matrix3x2, Vector2, &ID2D1Bitmap1) -> Result<()>,
+    ) -> Result<()> {
+        let interop: ICompositionDrawingSurfaceInterop = surface.cast()?;
         let mut offset = POINT::default();
         // SAFETY: BeginDraw/EndDraw are paired on every path below, and the
         // bitmap wrapping the surface is released before EndDraw.
         unsafe {
-            let surface: IDXGISurface = self.surface.BeginDraw(None, &mut offset)?;
-            let result = self.draw_to(&surface, offset, frame, media);
-            let end = self.surface.EndDraw();
+            let dxgi: IDXGISurface = interop.BeginDraw(None, &mut offset)?;
+            let result = self.paint_to(&dxgi, offset, body);
+            let end = interop.EndDraw();
             result?;
-            end?;
-            self.dcomp.Commit()
+            end
         }
     }
 
-    fn draw_to(
+    fn paint_to(
         &self,
         surface: &IDXGISurface,
         offset: POINT,
-        frame: &Frame,
-        media: &View,
+        body: impl FnOnce(Matrix3x2, Vector2, &ID2D1Bitmap1) -> Result<()>,
     ) -> Result<()> {
         let props = D2D1_BITMAP_PROPERTIES1 {
             pixelFormat: D2D1_PIXEL_FORMAT {
@@ -290,8 +445,8 @@ impl Renderer {
             bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET | D2D1_BITMAP_OPTIONS_CANNOT_DRAW,
             colorContext: ManuallyDrop::new(None),
         };
-        // SAFETY: the bitmap wraps the surface DirectComposition handed us for
-        // this frame; it is only used between the context's BeginDraw/EndDraw.
+        // SAFETY: the bitmap wraps the surface Windows handed us for this
+        // frame; it is only used between the context's BeginDraw/EndDraw.
         unsafe {
             let bitmap: ID2D1Bitmap1 =
                 self.dc.CreateBitmapFromDxgiSurface(surface, Some(&props))?;
@@ -299,43 +454,24 @@ impl Renderer {
             self.dc.SetTarget(&bitmap);
             self.dc.BeginDraw();
             self.dc.SetTransform(&Matrix3x2::identity());
-            self.dc.Clear(Some(&TRANSPARENT));
-
+            // The surface Windows hands out may hold other surfaces too: only
+            // the canvas at `offset` is ours.
             let px_to_dip = 96.0 / self.dpi;
             let base =
                 Matrix3x2::translation(offset.x as f32 * px_to_dip, offset.y as f32 * px_to_dip);
-            let center = Vector2::new(frame.center_x, frame.top + frame.height / 2.0);
-            let island = Matrix3x2::scale_around(frame.scale, frame.scale, center) * base;
-
-            let shape = self.island_geometry(frame)?;
-            match frame.bubble {
-                Some(bubble) if bubble.goo > MIN_GOO => {
-                    self.draw_liquid(&shape, &bubble, &island, &bitmap)?;
-                }
-                bubble => {
-                    self.dc.SetTransform(&island);
-                    self.brush.SetColor(&ISLAND_COLOR);
-                    self.dc.FillGeometry(&shape, &self.brush, None);
-                    if let Some(bubble) = bubble {
-                        self.bubble_shape(&bubble);
-                    }
-                }
-            }
-
-            if content_at_rest(frame) {
-                self.dc.SetTransform(&island);
-                self.song_artwork(frame);
-                self.song_text(frame);
-                self.content_shapes(frame, media)?;
-            } else if frame.content != Content::None && frame.content_opacity > MIN_OPACITY {
-                self.draw_content(frame, media, &shape, island, center, &bitmap)?;
-            }
-            if let (Some(bubble), Some(level)) = (frame.bubble, media.level) {
-                self.dc.SetTransform(&island);
-                self.bubble_content(&bubble, &level, frame.level)?;
-            }
+            let ours = D2D_RECT_F {
+                left: offset.x as f32 * px_to_dip,
+                top: offset.y as f32 * px_to_dip,
+                right: offset.x as f32 * px_to_dip + CANVAS_WIDTH,
+                bottom: offset.y as f32 * px_to_dip + CANVAS_HEIGHT,
+            };
+            self.dc
+                .PushAxisAlignedClip(&ours, D2D1_ANTIALIAS_MODE_ALIASED);
+            self.dc.Clear(Some(&TRANSPARENT));
+            let result = body(base, Vector2::default(), &bitmap);
 
             self.dc.SetTransform(&Matrix3x2::identity());
+            self.dc.PopAxisAlignedClip();
             let end = self.dc.EndDraw(None, None);
             self.dc.SetTarget(None);
             // Effects recorded in a command list still need their input when
@@ -348,8 +484,65 @@ impl Renderer {
             ] {
                 effect.SetInput(0, None, false);
             }
+            result?;
             end
         }
+    }
+
+    /// The island's shape, and the bubble joined to it.
+    fn paint_shape(
+        &self,
+        frame: &Frame,
+        shape: &ID2D1PathGeometry1,
+        base: Matrix3x2,
+        bitmap: &ID2D1Bitmap1,
+    ) -> Result<()> {
+        let (island, _) = island_transform(frame, base);
+        // SAFETY: called between BeginDraw and EndDraw.
+        unsafe {
+            match frame.bubble {
+                Some(bubble) if bubble.goo > MIN_GOO => {
+                    self.draw_liquid(shape, &bubble, &island, bitmap)?;
+                }
+                bubble => {
+                    self.dc.SetTransform(&island);
+                    self.brush.SetColor(&ISLAND_COLOR);
+                    self.dc.FillGeometry(shape, &self.brush, None);
+                    if let Some(bubble) = bubble {
+                        self.bubble_shape(&bubble);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything drawn on the shape.
+    fn paint_content(
+        &self,
+        frame: &Frame,
+        media: &View,
+        shape: &ID2D1PathGeometry1,
+        base: Matrix3x2,
+        bitmap: &ID2D1Bitmap1,
+    ) -> Result<()> {
+        let (island, center) = island_transform(frame, base);
+        // SAFETY: called between BeginDraw and EndDraw.
+        unsafe {
+            if content_at_rest(frame) {
+                self.dc.SetTransform(&island);
+                self.song_artwork(frame);
+                self.song_text(frame);
+                self.content_shapes(frame, media)?;
+            } else if frame.content != Content::None && frame.content_opacity > MIN_OPACITY {
+                self.draw_content(frame, media, shape, island, center, bitmap)?;
+            }
+            if let (Some(bubble), Some(level)) = (frame.bubble, media.level) {
+                self.dc.SetTransform(&island);
+                self.bubble_content(&bubble, &level, frame.level)?;
+            }
+        }
+        Ok(())
     }
 
     /// Draws the main pill and the bubble joined like liquid: both are blurred
@@ -952,17 +1145,68 @@ fn create_d3d_device() -> Result<ID3D11Device> {
     attempt(D3D_DRIVER_TYPE_HARDWARE).or_else(|_| attempt(D3D_DRIVER_TYPE_WARP))
 }
 
-fn create_surface(dcomp: &IDCompositionDesktopDevice, dpi: f32) -> Result<IDCompositionSurface> {
-    let (w, h) = canvas_pixels(dpi);
-    // SAFETY: valid size and format for a premultiplied BGRA surface.
-    unsafe {
-        dcomp.CreateSurface(
-            w,
-            h,
-            DXGI_FORMAT_B8G8R8A8_UNORM,
-            DXGI_ALPHA_MODE_PREMULTIPLIED,
-        )
+/// Whether [`Renderer::paint_content`] draws anything.
+fn has_content(frame: &Frame, media: &View) -> bool {
+    let song = frame.content != Content::None && frame.content_opacity > MIN_OPACITY;
+    song || (frame.bubble.is_some() && media.level.is_some())
+}
+
+/// The island's transform on a surface whose drawing starts at `base`, and
+/// the center it scales around.
+fn island_transform(frame: &Frame, base: Matrix3x2) -> (Matrix3x2, Vector2) {
+    let center = Vector2::new(frame.center_x, frame.top + frame.height / 2.0);
+    let island = Matrix3x2::scale_around(frame.scale, frame.scale, center) * base;
+    (island, center)
+}
+
+/// Everything that decides how the shape looks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ShapeKey {
+    island: [f32; 6],
+    bubble: Option<[f32; 5]>,
+    dpi: f32,
+}
+
+impl ShapeKey {
+    fn of(frame: &Frame, dpi: f32) -> Self {
+        Self {
+            island: [
+                frame.center_x,
+                frame.top,
+                frame.width,
+                frame.height,
+                frame.radius,
+                frame.scale,
+            ],
+            bubble: frame
+                .bubble
+                .map(|b| [b.center_x, b.center_y, b.radius, b.goo, b.opacity]),
+            dpi,
+        }
     }
+}
+
+thread_local! {
+    /// Windows.UI.Composition needs a dispatcher queue on the thread that
+    /// uses it. There can only be one, and it has to outlive every renderer.
+    static QUEUE: OnceCell<DispatcherQueueController> = const { OnceCell::new() };
+}
+
+fn dispatcher_queue() -> Result<()> {
+    QUEUE.with(|queue| {
+        if queue.get().is_none() {
+            let options = DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                // `main` already made this thread a COM apartment.
+                apartmentType: DQTAT_COM_NONE,
+            };
+            // SAFETY: plain call with a filled-in struct.
+            let controller = unsafe { CreateDispatcherQueueController(options)? };
+            let _ = queue.set(controller);
+        }
+        Ok(())
+    })
 }
 
 /// Size of the canvas in physical pixels for a DPI.

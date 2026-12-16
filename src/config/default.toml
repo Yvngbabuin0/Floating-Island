@@ -8,6 +8,11 @@
 offset_x = 0
 offset_y = 0
 
+[appearance]
+# "solid" (black) or "glass" (a dark tint over a blur of what is behind).
+# Glass needs Windows' transparency effects on; without them it is solid.
+style = "solid"
+
 [animation]
 # Spring presets: "smooth" (no bounce), "snappy" (a little bounce)
 # or "bouncy" (more bounce).

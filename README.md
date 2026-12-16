@@ -18,6 +18,12 @@ fullscreen.
 
 Also:
 
+- **Glass style**: a dark tint over a blur of what is behind the island,
+  instead of black. Turn it on with `style = "glass"` in the settings.
+
+  ![The expanded island in the glass style, over a colorful background](docs/images/glass.png)
+
+
 - **Brightness**: on a laptop, when you press its keys. On a monitor, scroll
   the mouse wheel over the island to change it.
 - **Battery**, when you connect or remove the charger, and at 20% and 10%.
@@ -56,6 +62,7 @@ and open the island again to apply the changes.
 | Section | Key | Default | What it does |
 |---|---|---|---|
 | `position` | `offset_x`, `offset_y` | `0`, `0` | Moves the island from the top center of the main monitor |
+| `appearance` | `style` | `"solid"` | `"solid"` (black) or `"glass"`. Glass needs Windows' transparency effects on |
 | `animation` | `expand`, `collapse` | `"snappy"`, `"smooth"` | Movement: `"smooth"`, `"snappy"` or `"bouncy"` |
 | `behavior` | `collapse_delay_ms` | `250` | Wait before shrinking when the pointer leaves |
 | `features` | `gaming_mode` | `true` | Hide in fullscreen apps and games |
@@ -79,7 +86,7 @@ runs with all the defaults and doesn't touch the file.
 
 ## Development
 
-It uses Win32, WinRT, DirectComposition and Direct2D through `windows-rs`,
+It uses Win32, WinRT, Windows.UI.Composition and Direct2D through `windows-rs`,
 with no web view and no .NET.
 
 | Document | What it covers |
