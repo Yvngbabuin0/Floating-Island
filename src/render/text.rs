@@ -35,6 +35,10 @@ pub const ICON_VOLUME_LOW: &str = "\u{E993}";
 pub const ICON_VOLUME_MEDIUM: &str = "\u{E994}";
 pub const ICON_VOLUME_HIGH: &str = "\u{E995}";
 pub const ICON_BRIGHTNESS: &str = "\u{E706}";
+pub const ICON_TIMER: &str = "\u{E823}";
+pub const ICON_STOPWATCH: &str = "\u{E916}";
+pub const ICON_ALARM: &str = "\u{EA8F}";
+pub const ICON_MICROPHONE: &str = "\u{E720}";
 
 /// A battery filled to the nearest tenth, with a bolt when `plugged`.
 pub fn battery_icon(percent: u32, plugged: bool) -> &'static str {
@@ -59,6 +63,7 @@ pub struct Text {
     number_format: IDWriteTextFormat,
     icon_format: IDWriteTextFormat,
     small_icon_format: IDWriteTextFormat,
+    file_format: IDWriteTextFormat,
     song: Option<(IDWriteTextLayout, IDWriteTextLayout)>,
 }
 
@@ -70,11 +75,13 @@ impl Text {
         let remaining_format = format(&factory, TEXT_FONT, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         let number_format = format(&factory, TEXT_FONT, 12.0, DWRITE_FONT_WEIGHT_SEMI_BOLD)?;
         let small_icon_format = format(&factory, ICON_FONT, 14.0, DWRITE_FONT_WEIGHT_NORMAL)?;
+        let file_format = format(&factory, TEXT_FONT, 11.0, DWRITE_FONT_WEIGHT_NORMAL)?;
         // SAFETY: plain setters on our own formats.
         unsafe {
             elapsed_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING)?;
             remaining_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
             small_icon_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
+            file_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER)?;
             number_format.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING)?;
         }
         Ok(Self {
@@ -84,6 +91,7 @@ impl Text {
             remaining_format,
             number_format,
             small_icon_format,
+            file_format,
             icon_format: format(&factory, ICON_FONT, 16.0, DWRITE_FONT_WEIGHT_NORMAL)?,
             factory,
             song: None,
@@ -205,7 +213,59 @@ impl Text {
             number,
             &self.number_format,
             color,
-            (right - 40.0, right),
+            (right - 60.0, right),
+            y,
+        );
+    }
+
+    /// A file's name, centered in `width` and cut with an ellipsis.
+    pub fn file_name(&self, name: &str, width: f32) -> Result<IDWriteTextLayout> {
+        // SAFETY: the factory copies the string.
+        unsafe {
+            self.factory
+                .CreateTextLayout(&HSTRING::from(name), &self.file_format, width, 16.0)
+        }
+    }
+
+    /// A layout with its top left corner at (`x`, `y`).
+    pub fn draw_layout(
+        &self,
+        dc: &ID2D1DeviceContext,
+        brush: &ID2D1SolidColorBrush,
+        layout: &IDWriteTextLayout,
+        color: D2D1_COLOR_F,
+        x: f32,
+        y: f32,
+    ) {
+        // SAFETY: called while drawing.
+        unsafe {
+            brush.SetColor(&color);
+            dc.DrawTextLayout(
+                Vector2::new(x, y),
+                layout,
+                brush,
+                D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT,
+            );
+        }
+    }
+
+    /// A short line of text from `left`, centered vertically on `y`.
+    pub fn draw_label(
+        &self,
+        dc: &ID2D1DeviceContext,
+        brush: &ID2D1SolidColorBrush,
+        label: &str,
+        color: D2D1_COLOR_F,
+        left: f32,
+        y: f32,
+    ) {
+        line(
+            dc,
+            brush,
+            label,
+            &self.title_format,
+            color,
+            (left, left + SONG_WIDTH),
             y,
         );
     }

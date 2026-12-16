@@ -3,7 +3,7 @@
 //! WMI can only be waited on by blocking, so a background thread does it. It
 //! sleeps until the brightness changes and then posts [`WM_BRIGHTNESS`]. It
 //! ends by itself on computers without such a screen. External monitors don't
-//! report changes, so they aren't supported.
+//! report changes: see `monitor.rs`.
 
 use std::thread::JoinHandle;
 

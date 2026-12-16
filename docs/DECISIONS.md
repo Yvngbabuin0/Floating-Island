@@ -222,7 +222,132 @@ the pointer doesn't count as being over the island there.
 - Only one island runs per session. A named mutex tells the second one to exit.
 - The installer isn't signed, so SmartScreen may warn about it.
 
+## 2026-12-16 — Glass style, with Windows.UI.Composition
+
+Windows 11's Acrylic and Mica turn solid when the window isn't active, and the
+island never is. The undocumented blur that some taskbar tools use ignores
+the window's shape. Windows.UI.Composition's host backdrop brush does neither:
+it keeps blurring an inactive window and can be cut to any shape. So the
+renderer moved from DirectComposition to Windows.UI.Composition, which draws
+with the same Direct2D surfaces.
+
+- The blur only goes through effects, so `render/effect.rs` implements
+  Direct2D's alpha mask and color matrix as composition effects.
+- The island is drawn as before, on one surface, but its shape is a 50%
+  black tint instead of black. The blur under it is cut out with that same
+  surface, its opacity doubled, so it follows the shape exactly, the liquid
+  neck included. Glass costs no more than solid.
+- Without Windows' transparency effects the blur is missing, so the island
+  falls back to solid. It follows that setting while running.
+- Windows.UI.Composition sends each frame to the compositor with more work
+  than DirectComposition did: animating nonstop takes about 15% more CPU
+  than before, in both styles. Splitting and merging nonstop, the costliest
+  case, takes about 0.75% of the CPU.
+- Drawing only the part of the surface the island covers saved 2–3% of the
+  CPU, too little for the bookkeeping, so the whole surface is still drawn.
+
+## 2026-12-16 — The wheel changes the monitor's brightness
+
+External monitors take their brightness over DDC/CI, but never report it, and
+asking all the time would break the idle rule. So the island changes it
+instead: each notch of the wheel over the island moves it 5%, to multiples of
+5. A thread makes the DDC/CI calls (about 50 ms each), starts on the first
+scroll and then waits. Notches that come faster than the monitor are added
+up. After 3 seconds without scrolling the monitor is read again, since its
+own buttons may have changed it. The wheel does nothing in the expanded view,
+where the level can't be seen.
+
 ## 2026-12-13 — MIT license
 
 Anyone can use, change and share the code as long as they keep the copyright
 notice. GPL-3.0 was the alternative, to keep published changes open.
+
+## 2026-12-16 — The island comes back when Windows minimizes it
+
+Turning Windows' transparency effects on or off minimizes the island, which
+then never shows again. It isn't a window anyone can restore by hand: it has
+no taskbar button. So it restores itself, unless gaming mode hid it.
+
+## 2026-12-16 — Timer and stopwatch
+
+- Started from the tray menu, with preset times (1, 5, 10, 15, 25 and 60
+  minutes). The wheel over the island already changes the brightness, and a
+  hotkey would be one more to remember.
+- A running timer is a level that stays: the same pill and bubble as the
+  volume, with the time instead of a percentage. A volume or brightness
+  change covers it for a moment, then it comes back.
+- Only the start or end time is kept, and the clock is worked out from it,
+  so it never drifts. The window wakes once a second, exactly when the
+  clock changes: a running timer takes about 0.006% of the CPU.
+- When a countdown ends, the island grows with "Time's up" and plays
+  Windows' reminder sound, until clicked or for 30 seconds. During a game
+  only the sound plays.
+
+## 2026-12-16 — Microphone in use, without the camera
+
+- Windows used to write, for each app, when it last started and stopped
+  using the microphone and the camera, under `CapabilityAccessManager` in
+  the registry. Since Windows 11 26H2 it no longer does: it keeps them in a
+  database that only the system can read.
+- The microphone comes from Core Audio instead: every app that records has
+  an active session on an input device. Windows tells when sessions and
+  devices change, so a thread waits without using the CPU and then looks at
+  all the sessions again. That needs a multithreaded COM apartment, so it
+  has its own thread.
+- The camera has no such API, so it is left out.
+- When an app starts recording, the island says which one for 3 seconds,
+  like the battery, then keeps an orange dot on the right of the main pill.
+
+## 2026-12-16 — File shelf, part 1: drop, keep and open
+
+- Files dragged onto the island go to a shelf that keeps their paths, not
+  copies, in `shelf.txt` next to the config file. It holds 6 files, as many
+  as fit in one row; adding more drops the oldest. Files deleted or moved
+  meanwhile disappear from it the next time the island expands.
+- The row goes under the player, so the expanded view grows by 76 DIPs when
+  the shelf has files, or while files are dragged over the island. The
+  canvas grew from 220 to 300 DIPs tall for it; animating costs the same.
+- Drag and drop needs OLE, so `main` initializes it instead of plain COM.
+  The drop asks for a link when the source allows one, since that is what
+  the shelf keeps.
+- The shell takes 200–400 ms for six thumbnails, which would freeze the
+  island as it expands. They load on a thread, from startup and whenever
+  the shelf changes, so they are ready before the island opens.
+
+## 2026-12-16 — File shelf, part 2: drag out and share
+
+- Dragging a file out uses the shell's own data object and drag, so it
+  looks and behaves as from Explorer. It offers copy and link, never move:
+  the shelf would lose a file moved somewhere else. While it lasts, the
+  island ignores the file passing over itself.
+- Sharing uses `IDataTransferManagerInterop`. Windows only opens the share
+  window for the window in front, which the island never is, so it is
+  brought forward first; that works because the menu was just used.
+
+## 2026-12-17 — Choosing what the expanded view shows
+
+- The expanded view has two pieces, the player and the shelf.
+  `[expanded] widgets` lists the ones to show, top to bottom, and
+  `hide_idle_player` leaves the player out while there is no song.
+- `island::Layout` says where each piece starts, and the island's height
+  follows it: everything that used fixed positions (artwork, title,
+  progress, buttons, the shelf's row) now reads them from the layout.
+- A piece with nothing to show leaves no gap. With no piece to show, the
+  player shows, so clicking the island always opens something.
+- Without the shelf in the list, files dragged over the island aren't
+  taken.
+
+## 2026-12-17 — The settings window
+
+- Drawn with Direct2D in the island's dark style, as rows of cards like
+  Windows 11's Settings: switches, segmented choices, and − / + for numbers.
+  A plain window with a dark title bar, on the island's thread.
+- It edits a copy of the config. **Save and restart** writes the file and
+  restarts the island: most options (the watchers, the style, gaming mode)
+  are only read at startup, and restarting takes about 150 ms. The new
+  island gets `--after <pid>` and waits for the old one to quit, so the
+  hotkey and the single-instance mutex are free.
+- The file is written from the default one, with the values replaced, so
+  its comments stay. Comments the user added by hand are lost.
+- Keyboard: Enter saves and Escape closes; the controls themselves only
+  take the mouse for now.

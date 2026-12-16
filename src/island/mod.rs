@@ -12,7 +12,7 @@ use swap::{Look, Swap};
 
 /// Size of the window canvas the island is drawn in, in DIPs.
 pub const CANVAS_WIDTH: f32 = 460.0;
-pub const CANVAS_HEIGHT: f32 = 220.0;
+pub const CANVAS_HEIGHT: f32 = 300.0;
 /// Gap between the top of the screen and the island, in DIPs.
 pub const TOP_MARGIN: f32 = 10.0;
 /// Corner smoothing (0 = circular corners, 1 = fully smoothed squircle).
@@ -74,6 +74,8 @@ pub enum State {
     Level,
     /// The song stays in the main pill and the level gets its own bubble.
     Split,
+    /// A level that needs attention, bigger: a timer that ended.
+    Alert,
     Expanded,
 }
 
@@ -81,7 +83,7 @@ impl State {
     fn rank(self) -> u8 {
         match self {
             State::Idle => 0,
-            State::Compact | State::Level | State::Split => 1,
+            State::Compact | State::Level | State::Split | State::Alert => 1,
             State::Expanded => 2,
         }
     }
@@ -91,6 +93,7 @@ impl State {
         match self {
             State::Idle => (126.0, 36.0, 18.0),
             State::Compact | State::Level | State::Split => (240.0, 40.0, 20.0),
+            State::Alert => (240.0, 56.0, 28.0),
             State::Expanded => (400.0, 180.0, 44.0),
         }
     }
@@ -104,7 +107,7 @@ impl State {
         match self {
             State::Idle => Content::None,
             State::Compact | State::Split => Content::Compact,
-            State::Level => Content::Level,
+            State::Level | State::Alert => Content::Level,
             State::Expanded => Content::Expanded,
         }
     }
@@ -140,6 +143,8 @@ pub struct Frame {
     /// How full the level bar is, from 0 to 1.
     pub level: f32,
     pub bubble: Option<Bubble>,
+    /// What the expanded view shows, and where.
+    pub layout: Layout,
 }
 
 /// The second bubble of [`State::Split`].
@@ -177,6 +182,130 @@ impl Frame {
     }
 }
 
+/// A piece of the expanded view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Widget {
+    /// The song, its progress and the playback buttons.
+    Player,
+    /// The files on the shelf.
+    Shelf,
+}
+
+impl Widget {
+    pub const ALL: [Widget; 2] = [Widget::Player, Widget::Shelf];
+
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Widget::Player => "player",
+            Widget::Shelf => "shelf",
+        }
+    }
+}
+
+/// Where the pieces of the expanded view go, top to bottom.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    /// Top of the player, from the island's top; `None` without it.
+    pub player: Option<f32>,
+    /// Top of the shelf's row, from the island's top; `None` without it.
+    pub shelf: Option<f32>,
+    /// A line between the two, from the island's top.
+    pub separator: Option<f32>,
+    pub height: f32,
+}
+
+impl Layout {
+    const PLAYER_HEIGHT: f32 = 180.0;
+    /// The shelf's row, with room under it.
+    const SHELF_HEIGHT: f32 = 76.0;
+    /// Room above the shelf when it comes first.
+    const SHELF_TOP: f32 = 12.0;
+
+    /// The pieces in `order` that are shown. With none, the player shows, so
+    /// the expanded view is never empty.
+    pub fn new(order: &[Widget], player: bool, shelf: bool) -> Self {
+        let mut shown: Vec<Widget> = Vec::new();
+        for widget in order {
+            let on = match widget {
+                Widget::Player => player,
+                Widget::Shelf => shelf,
+            };
+            if on && !shown.contains(widget) {
+                shown.push(*widget);
+            }
+        }
+        if shown.is_empty() {
+            shown.push(Widget::Player);
+        }
+        let mut layout = Self {
+            player: None,
+            shelf: None,
+            separator: None,
+            height: 0.0,
+        };
+        for (index, widget) in shown.iter().enumerate() {
+            if index > 0 {
+                layout.separator = Some(layout.height - 6.0);
+            }
+            match widget {
+                Widget::Player => {
+                    layout.player = Some(layout.height);
+                    layout.height += Self::PLAYER_HEIGHT;
+                }
+                Widget::Shelf => {
+                    let room = if index == 0 { Self::SHELF_TOP } else { 0.0 };
+                    layout.shelf = Some(layout.height + room);
+                    layout.height += room + Self::SHELF_HEIGHT;
+                }
+            }
+        }
+        layout
+    }
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self::new(&[Widget::Player], true, false)
+    }
+}
+
+/// The files on the shelf, in a row in the expanded view.
+pub struct ShelfRow;
+
+impl ShelfRow {
+    /// Width of one file, in DIPs.
+    pub const TILE_WIDTH: f32 = 60.0;
+    /// Room on each side of the row.
+    const MARGIN: f32 = 20.0;
+    /// Height of a file: icon and name.
+    pub const TILE_HEIGHT: f32 = 66.0;
+
+    /// Top of the row, if the expanded view shows it.
+    pub fn top(frame: &Frame) -> Option<f32> {
+        Some(frame.top + frame.layout.shelf?)
+    }
+
+    /// Left edge of a file's tile.
+    pub fn tile_left(frame: &Frame, index: usize) -> f32 {
+        frame.center_x - frame.width / 2.0 + Self::MARGIN + index as f32 * Self::TILE_WIDTH
+    }
+
+    /// The file at a point of the canvas, out of `count`.
+    pub fn at(x: f32, y: f32, frame: &Frame, count: usize) -> Option<usize> {
+        if frame.content != Content::Expanded {
+            return None;
+        }
+        let top = Self::top(frame)?;
+        if y < top || y >= top + Self::TILE_HEIGHT || y >= frame.top + frame.height {
+            return None;
+        }
+        let index = ((x - Self::tile_left(frame, 0)) / Self::TILE_WIDTH).floor();
+        (index >= 0.0 && (index as usize) < count).then_some(index as usize)
+    }
+}
+
 /// The buttons in the expanded view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -197,12 +326,13 @@ impl Button {
             Button::PlayPause => 0.0,
             Button::Next => 60.0,
         };
-        (frame.center_x + offset, frame.top + 146.0)
+        let player = frame.layout.player.unwrap_or(0.0);
+        (frame.center_x + offset, frame.top + player + 146.0)
     }
 
     /// The button at a point of the canvas, if the expanded view shows one.
     pub fn at(x: f32, y: f32, frame: &Frame) -> Option<Button> {
-        if frame.content != Content::Expanded {
+        if frame.content != Content::Expanded || frame.layout.player.is_none() {
             return None;
         }
         Button::ALL.into_iter().find(|button| {
@@ -240,6 +370,8 @@ pub struct Island {
     /// Position in the waveform, in seconds, and when it last moved.
     wave_time: f32,
     wave_moved: Option<Instant>,
+    /// What the expanded view shows.
+    layout: Layout,
 }
 
 impl Default for Island {
@@ -274,6 +406,41 @@ impl Island {
             wave_level: Animated::new(0.0, 0.002),
             wave_time: 0.0,
             wave_moved: None,
+            layout: Layout::default(),
+        }
+    }
+
+    /// Changes what the expanded view shows. Returns whether it animates.
+    pub fn set_layout(&mut self, layout: Layout, now: Instant) -> bool {
+        if layout == self.layout {
+            return false;
+        }
+        let grows = layout.height > self.layout.height;
+        self.layout = layout;
+        if self.state != State::Expanded {
+            return false;
+        }
+        let (_, height, _) = self.shape_of(self.state);
+        if self.reduced_motion {
+            self.height.set(height);
+        } else {
+            let config = if grows { self.expand } else { self.collapse };
+            self.height.animate_to(height, config, now, Duration::ZERO);
+        }
+        true
+    }
+
+    /// Target width, height and corner radius of a state, in DIPs.
+    fn shape_of(&self, state: State) -> (f32, f32, f32) {
+        let (width, height, radius) = state.shape();
+        if state == State::Expanded {
+            (
+                width,
+                self.layout.height,
+                radius.min(self.layout.height / 2.0),
+            )
+        } else {
+            (width, height, radius)
         }
     }
 
@@ -282,7 +449,7 @@ impl Island {
     pub fn set_reduced_motion(&mut self, on: bool) {
         self.reduced_motion = on;
         if on {
-            let (w, h, r) = self.state.shape();
+            let (w, h, r) = self.shape_of(self.state);
             self.width.set(w);
             self.height.set(h);
             self.radius.set(r);
@@ -399,7 +566,7 @@ impl Island {
         let expanding = state.rank() > self.state.rank();
         self.state = state;
 
-        let (w, h, r) = state.shape();
+        let (w, h, r) = self.shape_of(state);
         let split = state.split();
         // Splitting leaves the song alone.
         let content = self.pending_content.map_or(self.content, |(next, _)| next);
@@ -544,12 +711,13 @@ impl Island {
             text: self.text.look(),
             level: self.level.value().clamp(0.0, 1.0),
             bubble: self.bubble(),
+            layout: self.layout,
         }
     }
 
     /// Like [`Frame::bounds`], for where the current animation is heading.
     pub fn target_bounds(&self) -> (f32, f32, f32, f32) {
-        let (width, height, _) = self.state.shape();
+        let (width, height, _) = self.shape_of(self.state);
         let left = (CANVAS_WIDTH - width) / 2.0;
         let bubble = (BUBBLE_GAP + 2.0 * BUBBLE_RADIUS) * self.state.split();
         let right = left + width + bubble;
@@ -603,6 +771,43 @@ fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layouts_of_the_expanded_view() {
+        use Widget::{Player, Shelf};
+        let both = Layout::new(&[Player, Shelf], true, true);
+        assert_eq!(
+            (both.player, both.shelf, both.separator),
+            (Some(0.0), Some(180.0), Some(174.0))
+        );
+        assert_eq!(both.height, 256.0);
+
+        let shelf_first = Layout::new(&[Shelf, Player], true, true);
+        assert_eq!(shelf_first.shelf, Some(12.0));
+        assert_eq!(shelf_first.player, Some(88.0));
+        assert_eq!(shelf_first.separator, Some(82.0));
+        assert_eq!(shelf_first.height, 268.0);
+
+        // A piece with nothing to show leaves no gap.
+        let player_only = Layout::new(&[Player, Shelf], true, false);
+        assert_eq!(
+            (player_only.shelf, player_only.separator, player_only.height),
+            (None, None, 180.0)
+        );
+        let shelf_only = Layout::new(&[Player, Shelf], false, true);
+        assert_eq!(
+            (shelf_only.player, shelf_only.shelf, shelf_only.height),
+            (None, Some(12.0), 88.0)
+        );
+
+        // Never empty; repeats count once.
+        assert_eq!(Layout::new(&[Shelf], false, false), Layout::default());
+        assert_eq!(Layout::new(&[], true, true), Layout::default());
+        assert_eq!(
+            Layout::new(&[Player, Player], true, true),
+            Layout::default()
+        );
+    }
 
     fn settle(island: &mut Island, start: Instant) -> Instant {
         let dt = Duration::from_micros(6944); // 144 Hz

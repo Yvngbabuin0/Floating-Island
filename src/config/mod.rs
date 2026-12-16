@@ -12,6 +12,7 @@ use std::{fs, io};
 use serde::Deserialize;
 
 use crate::anim::SpringConfig;
+use crate::island::Widget;
 
 /// The file written on first run: every option, its default and what it does.
 pub const DEFAULT_CONFIG: &str = include_str!("default.toml");
@@ -23,9 +24,30 @@ const PATH_VARIABLE: &str = "FLOATING_ISLAND_CONFIG";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub position: Position,
+    pub appearance: Appearance,
     pub animation: Animation,
     pub behavior: Behavior,
+    pub expanded: Expanded,
     pub features: Features,
+}
+
+/// What the expanded view shows.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Expanded {
+    /// The pieces, top to bottom.
+    pub widgets: Vec<Widget>,
+    /// Without a song, the player is left out.
+    pub hide_idle_player: bool,
+}
+
+impl Default for Expanded {
+    fn default() -> Self {
+        Self {
+            widgets: vec![Widget::Player, Widget::Shelf],
+            hide_idle_player: false,
+        }
+    }
 }
 
 /// Offset from the top center of the primary monitor, in DIPs.
@@ -34,6 +56,33 @@ pub struct Config {
 pub struct Position {
     pub offset_x: f32,
     pub offset_y: f32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Appearance {
+    pub style: Style,
+}
+
+/// How the island is filled.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// Black, like Apple's.
+    #[default]
+    Solid,
+    /// A dark tint over a blur of what is behind it.
+    Glass,
+}
+
+impl Style {
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Solid => "solid",
+            Style::Glass => "glass",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -62,6 +111,17 @@ pub enum Preset {
 }
 
 impl Preset {
+    pub const ALL: [Preset; 3] = [Preset::Smooth, Preset::Snappy, Preset::Bouncy];
+
+    /// As written in the config file.
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Smooth => "smooth",
+            Preset::Snappy => "snappy",
+            Preset::Bouncy => "bouncy",
+        }
+    }
+
     pub fn spring(self) -> SpringConfig {
         match self {
             Preset::Smooth => SpringConfig::smooth(),
@@ -93,6 +153,7 @@ pub struct Features {
     pub volume: bool,
     pub brightness: bool,
     pub battery: bool,
+    pub microphone: bool,
     pub hide_windows_popup: bool,
 }
 
@@ -104,6 +165,7 @@ impl Default for Features {
             volume: true,
             brightness: true,
             battery: true,
+            microphone: true,
             hide_windows_popup: true,
         }
     }
@@ -125,6 +187,82 @@ pub fn path() -> Option<PathBuf> {
             .join("FloatingIsland")
             .join("config.toml"),
     )
+}
+
+/// Writes the config file, keeping the comments of the default one.
+pub fn save(config: &Config) -> io::Result<()> {
+    let path = path().ok_or_else(|| io::Error::other("APPDATA is not set"))?;
+    if let Some(folder) = path.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    fs::write(&path, to_toml(config))
+}
+
+/// The default config file with `config`'s values in place of its own.
+fn to_toml(config: &Config) -> String {
+    let mut section = "";
+    let mut text = String::with_capacity(DEFAULT_CONFIG.len());
+    for line in DEFAULT_CONFIG.lines() {
+        let trimmed = line.trim();
+        if let Some(name) = trimmed
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name;
+        }
+        let value = trimmed
+            .split_once('=')
+            .filter(|_| !trimmed.starts_with('#'))
+            .and_then(|(key, _)| value_of(config, section, key.trim()));
+        match value {
+            Some(value) => {
+                let key = trimmed.split_once('=').map_or("", |(key, _)| key.trim());
+                text.push_str(&format!("{key} = {value}"));
+            }
+            None => text.push_str(line),
+        }
+        text.push('\n');
+    }
+    text
+}
+
+/// A value as TOML, by section and key.
+fn value_of(config: &Config, section: &str, key: &str) -> Option<String> {
+    let number = |value: f32| {
+        if value.fract() == 0.0 {
+            format!("{value:.0}")
+        } else {
+            value.to_string()
+        }
+    };
+    let quoted = |name: &str| format!("\"{name}\"");
+    let features = &config.features;
+    Some(match (section, key) {
+        ("position", "offset_x") => number(config.position.offset_x),
+        ("position", "offset_y") => number(config.position.offset_y),
+        ("appearance", "style") => quoted(config.appearance.style.name()),
+        ("animation", "expand") => quoted(config.animation.expand.name()),
+        ("animation", "collapse") => quoted(config.animation.collapse.name()),
+        ("behavior", "collapse_delay_ms") => config.behavior.collapse_delay_ms.to_string(),
+        ("expanded", "widgets") => {
+            let names: Vec<String> = config
+                .expanded
+                .widgets
+                .iter()
+                .map(|w| quoted(w.name()))
+                .collect();
+            format!("[{}]", names.join(", "))
+        }
+        ("expanded", "hide_idle_player") => config.expanded.hide_idle_player.to_string(),
+        ("features", "gaming_mode") => features.gaming_mode.to_string(),
+        ("features", "media") => features.media.to_string(),
+        ("features", "volume") => features.volume.to_string(),
+        ("features", "brightness") => features.brightness.to_string(),
+        ("features", "battery") => features.battery.to_string(),
+        ("features", "microphone") => features.microphone.to_string(),
+        ("features", "hide_windows_popup") => features.hide_windows_popup.to_string(),
+        _ => return None,
+    })
 }
 
 /// Reads the config file, creating it on first run. Never fails: any problem
@@ -185,6 +323,47 @@ mod tests {
     #[test]
     fn empty_file_uses_defaults() {
         assert_eq!(parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn writing_keeps_the_comments_and_reads_back() {
+        assert_eq!(
+            to_toml(&Config::default()),
+            DEFAULT_CONFIG.replace("\r\n", "\n")
+        );
+        let mut config = Config::default();
+        config.position.offset_x = -12.5;
+        config.position.offset_y = 30.0;
+        config.appearance.style = Style::Glass;
+        config.animation.expand = Preset::Bouncy;
+        config.behavior.collapse_delay_ms = 600;
+        config.expanded.widgets = vec![Widget::Shelf];
+        config.expanded.hide_idle_player = true;
+        config.features.microphone = false;
+        let text = to_toml(&config);
+        assert_eq!(parse(&text).unwrap(), config);
+        assert!(text.contains("# Spring presets"));
+        assert!(text.contains("offset_x = -12.5\noffset_y = 30\n"));
+    }
+
+    #[test]
+    fn expanded_view_widgets() {
+        let config = parse("[expanded]\nwidgets = [\"shelf\"]\nhide_idle_player = true\n").unwrap();
+        assert_eq!(config.expanded.widgets, [Widget::Shelf]);
+        assert!(config.expanded.hide_idle_player);
+        assert_eq!(
+            Config::default().expanded.widgets,
+            [Widget::Player, Widget::Shelf]
+        );
+        assert!(parse("[expanded]\nwidgets = [\"clock\"]\n").is_err());
+    }
+
+    #[test]
+    fn glass_style() {
+        let config = parse("[appearance]\nstyle = \"glass\"\n").unwrap();
+        assert_eq!(config.appearance.style, Style::Glass);
+        assert_eq!(Config::default().appearance.style, Style::Solid);
+        assert!(parse("[appearance]\nstyle = \"acrylic\"\n").is_err());
     }
 
     #[test]

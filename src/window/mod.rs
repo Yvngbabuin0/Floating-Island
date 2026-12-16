@@ -6,7 +6,9 @@
 //! every spring settles.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -16,7 +18,10 @@ use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
     ScreenToClient, SetWindowRgn,
 };
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, TME_LEAVE,
@@ -24,21 +29,24 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, KillTimer, LoadCursorW, MA_NOACTIVATE, MSG,
-    PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow,
-    TranslateMessage, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT,
-    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    GetSystemMetrics, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer,
+    LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SIZE_MINIMIZED, SM_CXDRAG, SM_CYDRAG, SPI_SETCLIENTAREAANIMATION,
+    SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    WHEEL_DELTA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{BOOL, Result, w};
+use windows::core::{BOOL, PCWSTR, Result, w};
 
+mod settings;
+mod shelf;
 mod tray;
 
-use crate::config::{Config, Position};
-use crate::island::{Button, Frame, Island, State};
+use crate::config::{Config, Position, Style};
+use crate::island::{Button, Frame, Island, Layout, ShelfRow, State, Widget};
 use crate::render::{Renderer, View, canvas_pixels};
 use crate::system::osd::{Popup, WM_POPUP, volume_key_pressed};
 use crate::system::{
@@ -50,6 +58,10 @@ use crate::widgets::artwork::Artwork;
 use crate::widgets::battery::{Battery, BatteryWatcher, WM_BATTERY};
 use crate::widgets::brightness::{BrightnessWatcher, WM_BRIGHTNESS};
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
+use crate::widgets::microphone::{MicrophoneWatcher, WM_MICROPHONE};
+use crate::widgets::monitor::{MonitorBrightness, WM_MONITOR_BRIGHTNESS};
+use crate::widgets::shelf::{Icons, Shelf, WM_SHELF_ICONS, display_name, load_icons};
+use crate::widgets::timer::{Reading, Timer};
 use crate::widgets::volume::{Volume, VolumeWatcher, WM_VOLUME, WM_VOLUME_DEVICE};
 
 const TIMER_COLLAPSE: usize = 1;
@@ -74,7 +86,8 @@ const TIMER_LINGER: usize = 4;
 const OVERSHOOT_MARGIN: f32 = 10.0;
 /// How long the volume stays in view after the last change.
 const LEVEL_MS: u32 = 1500;
-/// The battery isn't shown in answer to a key, so it takes longer to notice.
+/// The battery and the microphone aren't shown in answer to a key, so they
+/// take longer to notice.
 const BATTERY_MS: u32 = 3000;
 const TIMER_LEVEL: usize = 5;
 /// How long after Windows shows its popup we decide what it is for, and how
@@ -82,6 +95,14 @@ const TIMER_LEVEL: usize = 5;
 const POPUP_CHECK_MS: u32 = 120;
 const POPUP_REPORT: Duration = Duration::from_millis(1000);
 const TIMER_POPUP: usize = 6;
+/// Fires each time a running timer's clock shows another second.
+const TIMER_CLOCK: usize = 7;
+/// How long the island shows that a timer ended, unless clicked.
+const ALERT_MS: u32 = 30_000;
+const TIMER_ALERT: usize = 8;
+/// After files are dropped, the island stays open this long unless the
+/// pointer moves on it.
+const DROP_LINGER_MS: u32 = 1500;
 /// `ABN_FULLSCREENAPP`: a fullscreen app opened or closed.
 const ABN_FULLSCREENAPP: usize = 2;
 /// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
@@ -146,7 +167,17 @@ struct App {
     /// The last known brightness, from 0 to 100.
     brightness: Option<u32>,
     /// `None` when turned off in the config.
+    monitor: Option<MonitorBrightness>,
+    /// The last brightness set with the wheel, from 0 to 100.
+    monitor_brightness: Option<u32>,
+    /// Wheel movement still short of a notch.
+    wheel: i32,
+    /// `None` when turned off in the config.
     battery_watcher: Option<BatteryWatcher>,
+    /// `None` when turned off in the config, or on failure.
+    microphone_watcher: Option<MicrophoneWatcher>,
+    /// The app recording, if any.
+    recording: Option<String>,
     /// The last known battery status; `None` without a battery.
     battery: Option<Battery>,
     /// The last change of the volume or the brightness, or press of a volume key.
@@ -157,6 +188,24 @@ struct App {
     popup: Option<Popup>,
     /// `level` is still shown, or would be without the pointer.
     level_shown: bool,
+    /// Files dropped on the island, kept for later.
+    shelf: Shelf,
+    /// Icons of the files on the shelf, once loaded; `None` without one.
+    shelf_icons: HashMap<PathBuf, Option<Artwork>>,
+    /// Files whose icons are loading, and where they arrive.
+    loading_icons: HashSet<PathBuf>,
+    icon_inbox: Arc<Mutex<Icons>>,
+    /// Files are being dragged over the island.
+    dragging_files: bool,
+    /// The shelf's file under the pointer, and the one pressed, with where.
+    shelf_hovered: Option<usize>,
+    pressed_file: Option<(usize, LPARAM)>,
+    /// A file from the shelf is being dragged out.
+    dragging_out: bool,
+    /// The countdown or stopwatch started from the tray menu.
+    timer: Option<Timer>,
+    /// The countdown that ended, while the island shows it.
+    alert: Option<Reading>,
     /// Interval of the running [`TIMER_MEDIA`], if any.
     media_timer: Option<u32>,
     /// The expanded view's button under the pointer, and the one held down.
@@ -192,7 +241,7 @@ pub fn run(config: Config) -> Result<()> {
     stay_visible_in_peek(hwnd);
     // SAFETY: `hwnd` is the window we just created on this thread.
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    let renderer = Renderer::new(hwnd, dpi)?;
+    let renderer = Renderer::new(hwnd, dpi, wants_glass(&config))?;
     place_window(hwnd, dpi, &config.position);
     register_hotkeys(hwnd);
     let tray = tray::Tray::new(hwnd, dpi);
@@ -216,6 +265,11 @@ pub fn run(config: Config) -> Result<()> {
         .brightness
         .then(|| BrightnessWatcher::new(hwnd));
     let battery = config.features.battery.then(|| BatteryWatcher::new(hwnd));
+    let microphone = config
+        .features
+        .microphone
+        .then(|| MicrophoneWatcher::new(hwnd))
+        .flatten();
     let media = config
         .features
         .media
@@ -243,12 +297,30 @@ pub fn run(config: Config) -> Result<()> {
         volume: None,
         brightness_watcher: brightness,
         brightness: None,
+        monitor: config
+            .features
+            .brightness
+            .then(|| MonitorBrightness::new(hwnd)),
+        monitor_brightness: None,
+        wheel: 0,
         battery_watcher: battery,
+        microphone_watcher: microphone,
+        recording: None,
         battery: Battery::read(),
         reported: None,
         level: None,
         popup: None,
         level_shown: false,
+        shelf: Shelf::default(),
+        shelf_icons: HashMap::new(),
+        loading_icons: HashSet::new(),
+        icon_inbox: Arc::default(),
+        dragging_files: false,
+        shelf_hovered: None,
+        pressed_file: None,
+        dragging_out: false,
+        timer: None,
+        alert: None,
         media_timer: None,
         hovered: None,
         pressed: None,
@@ -257,8 +329,15 @@ pub fn run(config: Config) -> Result<()> {
         reduced_motion: reduced,
     };
     app.watch_volume();
+    app.shelf = Shelf::load();
+    app.refresh_shelf();
     app.render();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
+    let drop_target: IDropTarget = shelf::DropTarget.into();
+    // SAFETY: our own window; revoked before the window goes.
+    if let Err(error) = unsafe { RegisterDragDrop(hwnd, &drop_target) } {
+        eprintln!("[shelf] files can't be dropped: {error}");
+    }
 
     if gaming.is_none() {
         // SAFETY: shows our own window without activating it.
@@ -267,6 +346,10 @@ pub fn run(config: Config) -> Result<()> {
         }
     }
     message_loop();
+    // SAFETY: undoes the registration above.
+    unsafe {
+        let _ = RevokeDragDrop(hwnd);
+    }
     APP.with(|cell| cell.borrow_mut().take());
     Ok(())
 }
@@ -285,6 +368,42 @@ fn union(a: &RECT, b: &RECT) -> RECT {
         right: a.right.max(b.right),
         bottom: a.bottom.max(b.bottom),
     }
+}
+
+/// Whether to draw the glass style: the config asks for it, and Windows'
+/// transparency effects are on. Without them the blur would be missing.
+fn wants_glass(config: &Config) -> bool {
+    config.appearance.style == Style::Glass && transparency_effects()
+}
+
+fn transparency_effects() -> bool {
+    let mut value = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: reads one DWORD into a local of that size.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    // On when the value is missing, like Windows.
+    result.is_err() || value != 0
+}
+
+/// Whether a `WM_SETTINGCHANGE` names this setting.
+fn is_setting(lparam: LPARAM, name: &str) -> bool {
+    if lparam.0 == 0 {
+        return false;
+    }
+    // SAFETY: for WM_SETTINGCHANGE a non-null lparam is a NUL-terminated
+    // string from the sender.
+    let text = unsafe { PCWSTR(lparam.0 as *const u16).to_string() };
+    text.is_ok_and(|text| text == name)
 }
 
 fn message_loop() {
@@ -332,6 +451,9 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 impl App {
     fn set_state(&mut self, state: State) {
+        if state == State::Expanded {
+            self.prepare_shelf();
+        }
         if !self.gaming && self.island.set_state(state, Instant::now()) {
             #[cfg(debug_assertions)]
             eprintln!("[island] → {state:?}");
@@ -403,13 +525,16 @@ impl App {
             controls: song.map(|song| song.controls).unwrap_or_default(),
             hovered: self.hovered,
             pressed: self.pressed,
-            level: self.level,
+            level: self.shown_level(),
+            microphone: self.recording.is_some(),
+            shelf_hovered: self.shelf_hovered,
+            shelf_drop: self.dragging_files,
         };
         if let Err(error) = self.renderer.draw(&frame, &media) {
             // The GPU device was lost or reset: rebuild everything once.
             eprintln!("[render] {error}; recreating renderer");
             self.renderer.detach();
-            match Renderer::new(self.hwnd, self.dpi) {
+            match Renderer::new(self.hwnd, self.dpi, wants_glass(&self.config)) {
                 Ok(renderer) => {
                     self.renderer = renderer;
                     self.upload_artwork();
@@ -557,11 +682,120 @@ impl App {
 
     /// Where the island goes without the pointer.
     fn resting_state(&self) -> State {
-        if self.level_shown {
+        if self.alert.is_some() {
+            State::Alert
+        } else if self.level_shown || self.timer.is_some() {
             self.level_state()
         } else {
             self.rest
         }
+    }
+
+    /// The level to draw: a running timer, unless another level is shown
+    /// for a moment.
+    fn shown_level(&self) -> Option<Level> {
+        if self.level_shown {
+            self.level
+        } else if let Some(reading) = self.alert {
+            Some(Level::Timer(reading))
+        } else if let Some(timer) = self.timer {
+            Some(Level::Timer(timer.read(Instant::now())))
+        } else {
+            self.level
+        }
+    }
+
+    fn start_timer(&mut self, timer: Timer) {
+        eprintln!("[timer] started {timer:?}");
+        self.end_alert();
+        self.timer = Some(timer);
+        if !self.level_shown {
+            let level = self.shown_level().map_or(0.0, |level| level.fraction());
+            self.island.set_level(level, false, Instant::now());
+        }
+        self.on_clock();
+        if !self.tracking_mouse && !self.gaming {
+            self.set_state(self.resting_state());
+        }
+    }
+
+    fn stop_timer(&mut self) {
+        eprintln!("[timer] stopped");
+        // Kept on screen while it fades out.
+        self.level = self.shown_level();
+        self.timer = None;
+        // SAFETY: cancels our own timer; harmless if it isn't set.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CLOCK);
+        }
+        if !self.tracking_mouse && !self.gaming {
+            self.set_state(self.resting_state());
+        }
+    }
+
+    /// The timer's clock changed, or it ended.
+    fn on_clock(&mut self) {
+        let Some(timer) = self.timer else {
+            return;
+        };
+        let now = Instant::now();
+        if timer.is_over(now) {
+            self.timer = None;
+            self.on_timer_done(timer.read(now));
+            return;
+        }
+        // SAFETY: one-shot use of a timer on our own window, set again on
+        // each tick. A millisecond late, so the clock has already changed.
+        unsafe {
+            let wait = timer.next_tick(now).as_millis() as u32 + 1;
+            SetTimer(Some(self.hwnd), TIMER_CLOCK, wait, None);
+        }
+        let shown = !self.level_shown
+            && self.alert.is_none()
+            && matches!(self.island.state(), State::Level | State::Split);
+        if shown && let Some(level) = self.shown_level() {
+            self.island.set_level(level.fraction(), false, now);
+            if !self.animating {
+                self.render();
+            }
+        }
+    }
+
+    fn on_timer_done(&mut self, reading: Reading) {
+        eprintln!("[timer] done");
+        // SAFETY: cancels our own timer; plays a system sound asynchronously.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CLOCK);
+            let _ = PlaySoundW(w!("Notification.Reminder"), None, SND_ALIAS | SND_ASYNC);
+        }
+        self.level = Some(Level::Timer(reading));
+        // During a game the sound is enough.
+        if self.gaming {
+            return;
+        }
+        self.alert = Some(reading);
+        self.level_shown = false;
+        // SAFETY: one-shot timer on our own window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_LEVEL);
+            SetTimer(Some(self.hwnd), TIMER_ALERT, ALERT_MS, None);
+        }
+        self.island.set_level(0.0, false, Instant::now());
+        self.set_state(State::Alert);
+        self.start_animating();
+    }
+
+    /// Stops showing that the countdown ended.
+    fn end_alert(&mut self) {
+        if self.alert.is_none() {
+            return;
+        }
+        self.alert = None;
+        // SAFETY: cancels our own timer.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_ALERT);
+        }
+        self.set_state(self.resting_state());
     }
 
     /// How a level is shown: next to the song if there is one, or else in the
@@ -694,6 +928,37 @@ impl App {
         }
     }
 
+    /// The wheel turned over the island: changes the monitor's brightness.
+    fn on_wheel(&mut self, delta: i32) {
+        // Invisible in the expanded view, so not changed there either.
+        if self.gaming || self.island.state() == State::Expanded {
+            self.wheel = 0;
+            return;
+        }
+        let Some(monitor) = &mut self.monitor else {
+            return;
+        };
+        // Touchpads send fractions of a notch.
+        self.wheel += delta;
+        let notches = self.wheel / WHEEL_DELTA as i32;
+        self.wheel %= WHEEL_DELTA as i32;
+        if notches != 0 {
+            monitor.step(notches);
+        }
+    }
+
+    /// The monitor's brightness, as the wheel just set it.
+    fn on_monitor_brightness(&mut self, percent: u32) {
+        let before = self.monitor_brightness.replace(percent).unwrap_or(percent);
+        if self.gaming || self.island.state() == State::Expanded {
+            return;
+        }
+        let report = self.report(Level::Brightness(before), Level::Brightness(percent));
+        #[cfg(debug_assertions)]
+        eprintln!("[monitor] {percent}%");
+        self.show_level(report);
+    }
+
     /// The power status may have changed.
     fn on_battery(&mut self) {
         // Windows sends some of these messages without asking for them.
@@ -717,6 +982,31 @@ impl App {
                 to: Level::Battery(battery),
                 at: Instant::now(),
             });
+        }
+    }
+
+    /// An app started or stopped recording.
+    fn on_microphone(&mut self) {
+        let Some(watcher) = &self.microphone_watcher else {
+            return;
+        };
+        let app = watcher.app();
+        let started = self.recording.is_none() && app.is_some();
+        self.recording.clone_from(&app);
+        if let Some(app) = app
+            && started
+            && !self.gaming
+            && self.island.state() != State::Expanded
+        {
+            self.renderer.set_notice(format!("Microphone · {app}"));
+            self.show_level(Report {
+                from: Level::Microphone,
+                to: Level::Microphone,
+                at: Instant::now(),
+            });
+        } else if !self.animating {
+            // Only the dot changed.
+            self.render();
         }
     }
 
@@ -751,10 +1041,10 @@ impl App {
 
     /// Shows a level for a moment. The newest one replaces the previous.
     fn show_level(&mut self, report: Report) {
-        let is_battery = matches!(report.to, Level::Battery(_));
-        // Windows has no popup for the battery: an open one is about
-        // something else.
-        if !is_battery && let Some(popup) = &mut self.popup {
+        let own = matches!(report.to, Level::Battery(_) | Level::Microphone);
+        // Windows has no popup for these: an open one is about something
+        // else.
+        if !own && let Some(popup) = &mut self.popup {
             popup.hide();
         }
         let now = Instant::now();
@@ -767,7 +1057,7 @@ impl App {
         self.level_shown = true;
         // SAFETY: one-shot timer on our own window; each change restarts it.
         unsafe {
-            let shown_ms = if is_battery { BATTERY_MS } else { LEVEL_MS };
+            let shown_ms = if own { BATTERY_MS } else { LEVEL_MS };
             SetTimer(Some(self.hwnd), TIMER_LEVEL, shown_ms, None);
         }
         self.set_state(self.level_state());
@@ -777,11 +1067,18 @@ impl App {
     fn on_level_over(&mut self) {
         self.level_shown = false;
         if matches!(self.island.state(), State::Level | State::Split) {
-            let next = if self.tracking_mouse {
+            let next = if self.tracking_mouse && self.timer.is_none() {
                 State::Compact
             } else {
-                self.rest
+                self.resting_state()
             };
+            // Back to the timer's bar from the level's.
+            if let Some(level) = self.shown_level()
+                && self.timer.is_some()
+            {
+                self.island
+                    .set_level(level.fraction(), true, Instant::now());
+            }
             self.set_state(next);
         }
     }
@@ -872,6 +1169,8 @@ impl App {
         } else {
             self.island.change_text(now);
         }
+        // Without a song the player may leave the expanded view.
+        self.update_layout();
         self.start_animating();
     }
 
@@ -958,6 +1257,163 @@ impl App {
     }
 
     /// The expanded view's button at a mouse message's position.
+    /// Before the expanded view shows: forgets files deleted meanwhile.
+    fn prepare_shelf(&mut self) {
+        if self.shelf.forget_missing() {
+            self.refresh_shelf();
+        }
+    }
+
+    /// Gives the renderer the shelf as it is now, and starts loading the
+    /// icons it doesn't have yet.
+    fn refresh_shelf(&mut self) {
+        let files = self.shelf.files();
+        self.shelf_icons.retain(|file, _| files.contains(file));
+        let missing: Vec<PathBuf> = files
+            .iter()
+            .filter(|file| {
+                !self.shelf_icons.contains_key(*file) && !self.loading_icons.contains(*file)
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            self.loading_icons.extend(missing.iter().cloned());
+            load_icons(self.hwnd, missing, Arc::clone(&self.icon_inbox));
+        }
+        let tiles: Vec<_> = files
+            .iter()
+            .map(|file| {
+                let icon = self.shelf_icons.get(file).and_then(Option::as_ref);
+                (display_name(file), icon)
+            })
+            .collect();
+        if let Err(error) = self.renderer.set_shelf(&tiles) {
+            eprintln!("[shelf] {error}");
+        }
+        self.shelf_hovered = None;
+        if !self.update_layout() && !self.animating {
+            self.render();
+        }
+    }
+
+    /// What the expanded view shows now.
+    fn layout(&self) -> Layout {
+        let expanded = &self.config.expanded;
+        let player = !(expanded.hide_idle_player && self.song.is_none());
+        let shelf = !self.shelf.is_empty() || self.dragging_files;
+        Layout::new(&expanded.widgets, player, shelf)
+    }
+
+    /// Brings the expanded view in line with [`App::layout`]. Returns whether
+    /// it animates.
+    fn update_layout(&mut self) -> bool {
+        let animates = self.island.set_layout(self.layout(), Instant::now());
+        if animates {
+            self.start_animating();
+        }
+        animates
+    }
+
+    /// Files can be dropped on the island.
+    fn accepts_files(&self) -> bool {
+        self.config.expanded.widgets.contains(&Widget::Shelf)
+    }
+
+    /// Icons loaded on their thread arrived.
+    fn on_shelf_icons(&mut self) {
+        let icons = self
+            .icon_inbox
+            .lock()
+            .map(|mut inbox| std::mem::take(&mut *inbox))
+            .unwrap_or_default();
+        for (file, icon) in icons {
+            self.loading_icons.remove(&file);
+            self.shelf_icons.insert(file, icon);
+        }
+        self.refresh_shelf();
+    }
+
+    /// Files started or stopped being dragged over the island.
+    fn on_drag_files(&mut self, on: bool) {
+        if on == self.dragging_files || (on && !self.accepts_files()) {
+            return;
+        }
+        self.dragging_files = on;
+        if on {
+            self.set_state(State::Expanded);
+        }
+        self.update_layout();
+        if !on && !self.tracking_mouse {
+            self.set_state(self.resting_state());
+        }
+        if !self.animating {
+            self.render();
+        }
+    }
+
+    fn on_files_dropped(&mut self, files: &[PathBuf]) {
+        self.dragging_files = false;
+        if !files.is_empty() {
+            let dropped = self.shelf.add(files);
+            eprintln!("[shelf] added {}, {dropped} old ones went", files.len());
+            self.refresh_shelf();
+        }
+        // The pointer is over the island, but Windows doesn't say so after a
+        // drop: it shrinks unless the pointer moves on it.
+        // SAFETY: one-shot timer on our own window.
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_COLLAPSE, DROP_LINGER_MS, None);
+        }
+    }
+
+    /// The shelf's file at a mouse message's position.
+    fn file_at(&self, lparam: LPARAM) -> Option<usize> {
+        if self.island.state() != State::Expanded {
+            return None;
+        }
+        let scale = self.dpi as f32 / 96.0;
+        let x = f32::from(lparam.0 as i16) / scale;
+        let y = f32::from((lparam.0 >> 16) as i16) / scale;
+        ShelfRow::at(x, y, &self.island.frame(), self.shelf.files().len())
+    }
+
+    /// The file to drag out, once the pointer moved far enough with a file
+    /// pressed.
+    fn file_to_drag(&mut self, lparam: LPARAM) -> Option<PathBuf> {
+        let (file, start) = self.pressed_file?;
+        let point = |l: LPARAM| (i32::from(l.0 as i16), i32::from((l.0 >> 16) as i16));
+        let ((x0, y0), (x, y)) = (point(start), point(lparam));
+        // SAFETY: plain queries.
+        let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+        if (x - x0).abs() <= dx && (y - y0).abs() <= dy {
+            return None;
+        }
+        self.pressed_file = None;
+        self.dragging_out = true;
+        self.shelf.files().get(file).cloned()
+    }
+
+    /// A file dragged out of the shelf was dropped, or the drag cancelled.
+    fn after_drag_out(&mut self) {
+        self.dragging_out = false;
+        // The drag kept the mouse: Windows says nothing of where it is now.
+        self.tracking_mouse = false;
+        self.set_shelf_hovered(None);
+        // SAFETY: one-shot timer on our own window.
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_COLLAPSE, DROP_LINGER_MS, None);
+        }
+    }
+
+    fn set_shelf_hovered(&mut self, hovered: Option<usize>) {
+        if hovered != self.shelf_hovered {
+            self.shelf_hovered = hovered;
+            if !self.animating {
+                self.render();
+            }
+        }
+    }
+
     fn button_at(&self, lparam: LPARAM) -> Option<Button> {
         if self.island.state() != State::Expanded {
             return None;
@@ -1014,6 +1470,17 @@ impl App {
         }
     }
 
+    /// Windows' transparency effects may have been turned on or off.
+    fn on_transparency_changed(&mut self) {
+        if self.config.appearance.style != Style::Glass {
+            return;
+        }
+        if let Err(error) = self.renderer.set_glass(wants_glass(&self.config)) {
+            eprintln!("[render] can't switch the glass style: {error}");
+        }
+        self.render();
+    }
+
     fn on_dpi_changed(&mut self, dpi: u32) {
         self.dpi = dpi.max(96);
         place_window(self.hwnd, self.dpi, &self.config.position);
@@ -1064,29 +1531,41 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             return LRESULT(code as isize);
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_MOUSEMOVE => with_app(|app| {
-            if !app.tracking_mouse {
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                // SAFETY: `track` is a valid, initialized struct for our window.
-                app.tracking_mouse = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+        WM_MOUSEMOVE => {
+            let drag = with_app(|app| {
+                if !app.tracking_mouse {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    // SAFETY: `track` is a valid, initialized struct for our window.
+                    app.tracking_mouse = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+                }
+                // SAFETY: cancels our own timer; harmless if it isn't set.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
+                }
+                if app.island.state() == State::Idle {
+                    app.set_state(State::Compact);
+                }
+                app.set_buttons(app.button_at(lparam), app.pressed);
+                app.set_shelf_hovered(app.file_at(lparam));
+                app.file_to_drag(lparam)
+            });
+            // The drag runs a modal loop, so it starts without borrowing the app.
+            if let Some(file) = drag.flatten() {
+                shelf::drag_out(hwnd, &file);
+                with_app(App::after_drag_out);
             }
-            // SAFETY: cancels our own timer; harmless if it isn't set.
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
-            }
-            if app.island.state() == State::Idle {
-                app.set_state(State::Compact);
-            }
-            app.set_buttons(app.button_at(lparam), app.pressed);
-        }),
+            Some(())
+        }
         WM_MOUSELEAVE => with_app(|app| {
             app.tracking_mouse = false;
             app.set_buttons(None, None);
+            app.set_shelf_hovered(None);
+            app.pressed_file = None;
             // SAFETY: one-shot timer on our own window.
             unsafe {
                 SetTimer(
@@ -1123,6 +1602,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         WM_MEDIA => with_app(App::on_media_changed),
         WM_VOLUME => with_app(|app| app.on_volume_changed(Volume::from_message(wparam, lparam))),
         WM_VOLUME_DEVICE => with_app(App::on_volume_device_changed),
+        WM_MOUSEWHEEL => with_app(|app| app.on_wheel(i32::from((wparam.0 >> 16) as i16))),
+        WM_MONITOR_BRIGHTNESS => with_app(|app| app.on_monitor_brightness(wparam.0 as u32)),
         WM_BRIGHTNESS => with_app(|app| app.on_brightness(wparam.0 as u32, lparam.0 != 0)),
         WM_POWERBROADCAST => {
             // SAFETY: posts to our own window. This message is sent, not
@@ -1133,6 +1614,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             None
         }
         WM_BATTERY => with_app(App::on_battery),
+        WM_MICROPHONE => with_app(App::on_microphone),
+        WM_SHELF_ICONS => with_app(App::on_shelf_icons),
         WM_POPUP => with_app(|app| app.on_popup(HWND(wparam.0 as _), lparam.0 != 0)),
         WM_TIMER if wparam.0 == TIMER_POPUP => with_app(|app| {
             // SAFETY: cancels our own timer.
@@ -1149,6 +1632,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             app.on_level_over();
         }),
         WM_TIMER if wparam.0 == TIMER_MEDIA => with_app(App::on_media_timer),
+        WM_TIMER if wparam.0 == TIMER_CLOCK => with_app(App::on_clock),
+        WM_TIMER if wparam.0 == TIMER_ALERT => with_app(App::end_alert),
         WM_TIMER if wparam.0 == TIMER_LINGER => with_app(|app| {
             // SAFETY: cancels our own timer.
             unsafe {
@@ -1158,7 +1643,22 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }),
         // The menu runs a modal loop, so it is shown without borrowing the app.
         tray::WM_TRAY if tray::opens_menu(lparam) => {
-            match tray::show_menu(hwnd) {
+            let timing = with_app(|app| app.timer.is_some()).unwrap_or(false);
+            match tray::show_menu(hwnd, timing) {
+                Some(tray::Command::Timer(minutes)) => {
+                    with_app(|app| app.start_timer(Timer::countdown(minutes, Instant::now())));
+                }
+                Some(tray::Command::Stopwatch) => {
+                    with_app(|app| app.start_timer(Timer::stopwatch(Instant::now())));
+                }
+                Some(tray::Command::StopTimer) => {
+                    with_app(App::stop_timer);
+                }
+                Some(tray::Command::Settings) => {
+                    if let Some(config) = with_app(|app| app.config.clone()) {
+                        settings::open(&config);
+                    }
+                }
                 Some(tray::Command::OpenConfig) => tray::open_config(),
                 Some(tray::Command::ToggleStartWithWindows) => tray::toggle_start_with_windows(),
                 // SAFETY: ends the message loop on this thread.
@@ -1167,11 +1667,35 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             Some(())
         }
-        WM_LBUTTONDOWN => with_app(|app| match app.button_at(lparam) {
-            Some(button) => app.set_buttons(app.hovered, Some(button)),
-            None => app.set_pressed(true),
+        WM_LBUTTONDOWN => with_app(|app| {
+            if let Some(file) = app.file_at(lparam) {
+                app.pressed_file = Some((file, lparam));
+                return;
+            }
+            match app.button_at(lparam) {
+                Some(button) => app.set_buttons(app.hovered, Some(button)),
+                None => app.set_pressed(true),
+            }
         }),
+        // The menu runs a modal loop, so it is shown without borrowing the app.
+        WM_RBUTTONUP => {
+            if let Some(file) = with_app(|app| app.file_at(lparam)).flatten()
+                && let Some(command) = shelf::show_menu(hwnd)
+            {
+                with_app(|app| app.on_file_command(file, command));
+            }
+            Some(())
+        }
         WM_LBUTTONUP => with_app(|app| {
+            if let Some((file, _)) = app.pressed_file.take() {
+                // Like a button: releasing elsewhere cancels the click.
+                if app.file_at(lparam) == Some(file)
+                    && let Some(path) = app.shelf.files().get(file)
+                {
+                    shelf::open(path);
+                }
+                return;
+            }
             if let Some(button) = app.pressed {
                 // Like any button: releasing elsewhere cancels the click.
                 if app.button_at(lparam) == Some(button) {
@@ -1181,6 +1705,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 return;
             }
             app.set_pressed(false);
+            if app.alert.is_some() {
+                app.end_alert();
+                return;
+            }
             let next = if app.island.state() == State::Expanded {
                 State::Compact
             } else {
@@ -1204,6 +1732,23 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     None
                 }
             }
+        }
+        // Windows minimizes the island when some settings change, such as
+        // transparency effects, and a minimized island is gone for good.
+        WM_SIZE if wparam.0 == SIZE_MINIMIZED as usize => {
+            eprintln!("[window] minimized by Windows; restoring");
+            // SAFETY: plain calls on our own window. A window hidden in
+            // gaming mode stays hidden.
+            unsafe {
+                if IsWindowVisible(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+                }
+            }
+            Some(())
+        }
+        // Sent with this text when transparency effects are turned on or off.
+        WM_SETTINGCHANGE if is_setting(lparam, "ImmersiveColorSet") => {
+            with_app(App::on_transparency_changed)
         }
         WM_SETTINGCHANGE if wparam.0 == SPI_SETCLIENTAREAANIMATION.0 as usize => {
             with_app(|app| app.set_reduced_motion(reduced_motion()))
@@ -1387,7 +1932,7 @@ mod tests {
 
     #[test]
     fn centered_at_the_top_at_every_scale() {
-        for (dpi, expected) in [(96, (460, 220)), (120, (575, 275)), (144, (690, 330))] {
+        for (dpi, expected) in [(96, (460, 300)), (120, (575, 375)), (144, (690, 450))] {
             let r = window_rect(FULL_HD, dpi, &Position::default());
             assert_eq!(size(r), expected, "dpi {dpi}");
             assert_eq!(r.top, 0);
@@ -1420,7 +1965,7 @@ mod tests {
             bottom: -200 + 2160,
         };
         let r = window_rect(monitor, 192, &Position::default());
-        assert_eq!(size(r), (920, 440));
+        assert_eq!(size(r), (920, 600));
         assert_eq!(r.top, -200);
         assert_eq!(r.left, 1920 + (3840 - 920) / 2);
     }

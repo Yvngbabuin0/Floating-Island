@@ -7,7 +7,7 @@
 | Language | Rust, `x86_64-pc-windows-msvc` | Native speed, no garbage collector (no CPU spikes), memory safety. |
 | OS bindings | [`windows-rs`](https://github.com/microsoft/windows-rs) | Microsoft's official crate. Direct access to Win32 and WinRT. |
 | Window | Plain Win32 | Full control over window styles. No framework overhead. |
-| Composition | DirectComposition | The DWM composites our visuals. Works with the compositor clock. |
+| Composition | Windows.UI.Composition | The DWM composites our visuals, and can blur what is behind them for the glass style. Paced by the compositor clock. |
 | Drawing | Direct2D + DirectWrite | GPU-accelerated vector shapes, effects (blur, color matrix) and sharp text. |
 | Animation | Our own spring engine (`anim/`) | Interruptible, velocity-preserving springs. See [ANIMATION.md](ANIMATION.md). |
 | Config | TOML (`serde` + `toml`) | Lightweight and editable by hand. |
@@ -27,7 +27,7 @@
 - Extended styles: `WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP`.
   - `TOOLWINDOW`: no taskbar button and no Alt+Tab entry.
   - `NOACTIVATE`: clicking the island never steals focus from the game or app.
-  - `NOREDIRECTIONBITMAP`: DirectComposition owns the window content.
+  - `NOREDIRECTIONBITMAP`: Windows.UI.Composition owns the window content.
 - `DWMWA_EXCLUDED_FROM_PEEK`: the island stays on screen while a taskbar
   preview turns the other windows to glass.
 - Placement: top center of the **primary monitor**, DPI-aware (Per-Monitor V2).
@@ -87,11 +87,11 @@ written justification.
 ```
 src/
 ├── main.rs      // startup and message loop
-├── window/      // topmost Win32 window and DirectComposition setup
+├── window/      // topmost Win32 window, input and the frame loop
 ├── render/      // Direct2D: squircle geometry, gooey effect, text
 ├── anim/        // spring engine, presets, compositor-clock scheduler
 ├── island/      // state machine: Idle → Compact → Expanded → Split
-├── widgets/     // media, volume, brightness, battery (each emits events)
+├── widgets/     // media, volume, brightness, battery, timer, microphone, shelf (each emits events)
 ├── system/      // fullscreen and gaming-mode detection
 └── config/      // TOML configuration
 ```
@@ -102,7 +102,7 @@ src/
 widgets/ ──events──▶ island/ (state machine) ──target shape──▶ anim/ (springs)
                                                                    │
 system/ ──gaming mode on/off──▶ island/                            ▼
-                                                     render/ ──▶ DirectComposition
+                                                     render/ ──▶ Windows.UI.Composition
 ```
 
 - Widgets only emit events. They never draw or animate.

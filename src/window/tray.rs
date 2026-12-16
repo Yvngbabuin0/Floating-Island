@@ -1,5 +1,5 @@
-//! Notification area (tray) icon with a menu: Open config, Start with
-//! Windows and Quit.
+//! Notification area (tray) icon with a menu: a timer or stopwatch, Open
+//! config, Start with Windows and Quit.
 //!
 //! The icon is drawn at runtime (a dark pill with a light outline, readable
 //! on light and dark taskbars), so there is no image file to ship. If
@@ -20,7 +20,7 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW,
+    HICON, ICONINFO, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, PostMessageW,
     RegisterWindowMessageW, SM_CXSMICON, SW_SHOWNORMAL, SetForegroundWindow, TPM_RETURNCMD,
     TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP, WM_CONTEXTMENU, WM_NULL,
 };
@@ -28,6 +28,7 @@ use windows::core::{HSTRING, PCWSTR, w};
 
 use crate::config;
 use crate::system::startup;
+use crate::widgets::timer::PRESETS;
 
 /// Mouse and keyboard events on the tray icon; the event is in `lparam`.
 pub const WM_TRAY: u32 = WM_APP + 3;
@@ -37,6 +38,11 @@ const TOOLTIP: &str = "Floating Island";
 const CMD_OPEN_CONFIG: usize = 1;
 const CMD_QUIT: usize = 2;
 const CMD_START_WITH_WINDOWS: usize = 3;
+const CMD_STOPWATCH: usize = 4;
+const CMD_SETTINGS: usize = 6;
+const CMD_STOP_TIMER: usize = 5;
+/// Plus the index in [`PRESETS`].
+const CMD_TIMER: usize = 100;
 
 /// The `TaskbarCreated` message id, registered at startup.
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
@@ -44,6 +50,11 @@ static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// What the user picked in the tray menu.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Command {
+    Settings,
+    /// A countdown of this many minutes.
+    Timer(u32),
+    Stopwatch,
+    StopTimer,
     OpenConfig,
     ToggleStartWithWindows,
     Quit,
@@ -138,12 +149,29 @@ pub fn opens_menu(lparam: LPARAM) -> bool {
 /// Shows the menu at the pointer and returns what was picked.
 ///
 /// The menu runs its own modal loop, so call this while the app state is
-/// not borrowed.
-pub fn show_menu(hwnd: HWND) -> Option<Command> {
+/// not borrowed. `timing` is whether a timer or stopwatch is running.
+pub fn show_menu(hwnd: HWND, timing: bool) -> Option<Command> {
     // SAFETY: a temporary menu owned and destroyed here, shown for our window.
+    // Destroying it destroys the submenu too.
     unsafe {
         let menu = CreatePopupMenu().ok()?;
-        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, w!("Open config"));
+        let timers = CreatePopupMenu().ok()?;
+        for (i, minutes) in PRESETS.iter().enumerate() {
+            let label = if *minutes == 1 {
+                "1 minute".to_string()
+            } else {
+                format!("{minutes} minutes")
+            };
+            let _ = AppendMenuW(timers, MF_STRING, CMD_TIMER + i, &HSTRING::from(label));
+        }
+        let _ = AppendMenuW(menu, MF_POPUP, timers.0 as usize, w!("Timer"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_STOPWATCH, w!("Stopwatch"));
+        if timing {
+            let _ = AppendMenuW(menu, MF_STRING, CMD_STOP_TIMER, w!("Stop timer"));
+        }
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+        let _ = AppendMenuW(menu, MF_STRING, CMD_SETTINGS, w!("Settings…"));
+        let _ = AppendMenuW(menu, MF_STRING, CMD_OPEN_CONFIG, w!("Open config file"));
         let startup = if startup::is_enabled() {
             MF_CHECKED
         } else {
@@ -176,6 +204,12 @@ pub fn show_menu(hwnd: HWND) -> Option<Command> {
         let _ = DestroyMenu(menu);
 
         match picked {
+            CMD_STOPWATCH => Some(Command::Stopwatch),
+            CMD_STOP_TIMER => Some(Command::StopTimer),
+            n if (CMD_TIMER..CMD_TIMER + PRESETS.len()).contains(&n) => {
+                Some(Command::Timer(PRESETS[n - CMD_TIMER]))
+            }
+            CMD_SETTINGS => Some(Command::Settings),
             CMD_OPEN_CONFIG => Some(Command::OpenConfig),
             CMD_START_WITH_WINDOWS => Some(Command::ToggleStartWithWindows),
             CMD_QUIT => Some(Command::Quit),

@@ -1,5 +1,6 @@
 # Floating Island configuration.
-# Changes apply the next time the island starts.
+# Changes apply the next time the island starts. Settings… in the tray
+# menu changes these too, and restarts the island.
 
 [position]
 # Moves the island from the top center of the primary monitor, in DIPs
@@ -7,6 +8,11 @@
 # positive y moves it down.
 offset_x = 0
 offset_y = 0
+
+[appearance]
+# "solid" (black) or "glass" (a dark tint over a blur of what is behind).
+# Glass needs Windows' transparency effects on; without them it is solid.
+style = "solid"
 
 [animation]
 # Spring presets: "smooth" (no bounce), "snappy" (a little bounce)
@@ -19,6 +25,14 @@ collapse = "smooth"
 # leaves it, in milliseconds.
 collapse_delay_ms = 250
 
+[expanded]
+# What the expanded view shows, top to bottom: "player" (the song and its
+# buttons) and "shelf" (files dropped on the island). Leave one out to hide
+# it; without "shelf", files can't be dropped.
+widgets = ["player", "shelf"]
+# Leave the player out while nothing plays.
+hide_idle_player = false
+
 [features]
 # Hide the island while a fullscreen app or game is in front.
 gaming_mode = true
@@ -26,9 +40,13 @@ gaming_mode = true
 media = true
 # Show the volume for a moment when it changes.
 volume = true
-# Show the brightness when its keys are pressed (laptops only).
+# Show the brightness when its keys are pressed (laptops), and change the
+# monitor's brightness with the mouse wheel over the island (DDC/CI).
 brightness = true
 # Show the battery when the charger is connected or removed, and at 20% and 10%.
 battery = true
+# Say when an app starts using the microphone, and keep a dot on the island
+# while it does.
+microphone = true
 # Hide the Windows popup for whatever the island shows instead.
 hide_windows_popup = true
