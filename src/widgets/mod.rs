@@ -4,6 +4,7 @@ pub mod artwork;
 pub mod battery;
 pub mod brightness;
 pub mod media;
+pub mod monitor;
 pub mod volume;
 
 /// What the pill shows for a moment after it changes.

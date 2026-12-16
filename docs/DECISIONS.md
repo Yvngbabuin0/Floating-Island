@@ -222,6 +222,17 @@ the pointer doesn't count as being over the island there.
 - Only one island runs per session. A named mutex tells the second one to exit.
 - The installer isn't signed, so SmartScreen may warn about it.
 
+## 2026-12-16 — The wheel changes the monitor's brightness
+
+External monitors take their brightness over DDC/CI, but never report it, and
+asking all the time would break the idle rule. So the island changes it
+instead: each notch of the wheel over the island moves it 5%, to multiples of
+5. A thread makes the DDC/CI calls (about 50 ms each), starts on the first
+scroll and then waits. Notches that come faster than the monitor are added
+up. After 3 seconds without scrolling the monitor is read again, since its
+own buttons may have changed it. The wheel does nothing in the expanded view,
+where the level can't be seen.
+
 ## 2026-12-13 — MIT license
 
 Anyone can use, change and share the code as long as they keep the copyright

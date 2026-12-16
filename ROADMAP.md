@@ -55,7 +55,7 @@ Only the pill and its motion. No real data.
 
 - [x] Core Audio volume callback; island shows level on change
 - [x] Brightness via WMI (laptops)
-- [ ] Brightness of external monitors via DDC/CI (stretch)
+- [x] Brightness of external monitors via DDC/CI (stretch)
 - [x] Suppress the native Windows OSD
 
 **Exit:** changing volume or brightness shows the island instead of the Windows OSD.
