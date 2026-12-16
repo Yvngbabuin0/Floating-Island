@@ -267,3 +267,18 @@ notice. GPL-3.0 was the alternative, to keep published changes open.
 Turning Windows' transparency effects on or off minimizes the island, which
 then never shows again. It isn't a window anyone can restore by hand: it has
 no taskbar button. So it restores itself, unless gaming mode hid it.
+
+## 2026-12-16 — Timer and stopwatch
+
+- Started from the tray menu, with preset times (1, 5, 10, 15, 25 and 60
+  minutes). The wheel over the island already changes the brightness, and a
+  hotkey would be one more to remember.
+- A running timer is a level that stays: the same pill and bubble as the
+  volume, with the time instead of a percentage. A volume or brightness
+  change covers it for a moment, then it comes back.
+- Only the start or end time is kept, and the clock is worked out from it,
+  so it never drifts. The window wakes once a second, exactly when the
+  clock changes: a running timer takes about 0.006% of the CPU.
+- When a countdown ends, the island grows with "Time's up" and plays
+  Windows' reminder sound, until clicked or for 30 seconds. During a game
+  only the sound plays.

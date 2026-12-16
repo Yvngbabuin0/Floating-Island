@@ -86,8 +86,9 @@ Only the pill and its motion. No real data.
 
 ## M8 — More live activities
 
-- [ ] Timer and stopwatch, started from the tray menu or a hotkey; the time
-      left shows in the compact view or in the bubble
+- [x] Timer and stopwatch, started from the tray menu; the time shows in the
+      pill or in the bubble, and the island grows and plays a sound when a
+      timer ends
 - [ ] Microphone and camera in use, with the app using them
 - [ ] Bluetooth headphones: connected, and their battery when Windows knows it
 

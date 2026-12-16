@@ -91,7 +91,7 @@ src/
 ├── render/      // Direct2D: squircle geometry, gooey effect, text
 ├── anim/        // spring engine, presets, compositor-clock scheduler
 ├── island/      // state machine: Idle → Compact → Expanded → Split
-├── widgets/     // media, volume, brightness, battery (each emits events)
+├── widgets/     // media, volume, brightness, battery, timer (each emits events)
 ├── system/      // fullscreen and gaming-mode detection
 └── config/      // TOML configuration
 ```

@@ -16,6 +16,7 @@ use windows::Win32::Graphics::Gdi::{
     CreateRoundRectRgn, GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromPoint,
     ScreenToClient, SetWindowRgn,
 };
+use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
@@ -52,6 +53,7 @@ use crate::widgets::battery::{Battery, BatteryWatcher, WM_BATTERY};
 use crate::widgets::brightness::{BrightnessWatcher, WM_BRIGHTNESS};
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
 use crate::widgets::monitor::{MonitorBrightness, WM_MONITOR_BRIGHTNESS};
+use crate::widgets::timer::{Reading, Timer};
 use crate::widgets::volume::{Volume, VolumeWatcher, WM_VOLUME, WM_VOLUME_DEVICE};
 
 const TIMER_COLLAPSE: usize = 1;
@@ -84,6 +86,11 @@ const TIMER_LEVEL: usize = 5;
 const POPUP_CHECK_MS: u32 = 120;
 const POPUP_REPORT: Duration = Duration::from_millis(1000);
 const TIMER_POPUP: usize = 6;
+/// Fires each time a running timer's clock shows another second.
+const TIMER_CLOCK: usize = 7;
+/// How long the island shows that a timer ended, unless clicked.
+const ALERT_MS: u32 = 30_000;
+const TIMER_ALERT: usize = 8;
 /// `ABN_FULLSCREENAPP`: a fullscreen app opened or closed.
 const ABN_FULLSCREENAPP: usize = 2;
 /// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
@@ -165,6 +172,10 @@ struct App {
     popup: Option<Popup>,
     /// `level` is still shown, or would be without the pointer.
     level_shown: bool,
+    /// The countdown or stopwatch started from the tray menu.
+    timer: Option<Timer>,
+    /// The countdown that ended, while the island shows it.
+    alert: Option<Reading>,
     /// Interval of the running [`TIMER_MEDIA`], if any.
     media_timer: Option<u32>,
     /// The expanded view's button under the pointer, and the one held down.
@@ -263,6 +274,8 @@ pub fn run(config: Config) -> Result<()> {
         level: None,
         popup: None,
         level_shown: false,
+        timer: None,
+        alert: None,
         media_timer: None,
         hovered: None,
         pressed: None,
@@ -453,7 +466,7 @@ impl App {
             controls: song.map(|song| song.controls).unwrap_or_default(),
             hovered: self.hovered,
             pressed: self.pressed,
-            level: self.level,
+            level: self.shown_level(),
         };
         if let Err(error) = self.renderer.draw(&frame, &media) {
             // The GPU device was lost or reset: rebuild everything once.
@@ -607,11 +620,120 @@ impl App {
 
     /// Where the island goes without the pointer.
     fn resting_state(&self) -> State {
-        if self.level_shown {
+        if self.alert.is_some() {
+            State::Alert
+        } else if self.level_shown || self.timer.is_some() {
             self.level_state()
         } else {
             self.rest
         }
+    }
+
+    /// The level to draw: a running timer, unless another level is shown
+    /// for a moment.
+    fn shown_level(&self) -> Option<Level> {
+        if self.level_shown {
+            self.level
+        } else if let Some(reading) = self.alert {
+            Some(Level::Timer(reading))
+        } else if let Some(timer) = self.timer {
+            Some(Level::Timer(timer.read(Instant::now())))
+        } else {
+            self.level
+        }
+    }
+
+    fn start_timer(&mut self, timer: Timer) {
+        eprintln!("[timer] started {timer:?}");
+        self.end_alert();
+        self.timer = Some(timer);
+        if !self.level_shown {
+            let level = self.shown_level().map_or(0.0, |level| level.fraction());
+            self.island.set_level(level, false, Instant::now());
+        }
+        self.on_clock();
+        if !self.tracking_mouse && !self.gaming {
+            self.set_state(self.resting_state());
+        }
+    }
+
+    fn stop_timer(&mut self) {
+        eprintln!("[timer] stopped");
+        // Kept on screen while it fades out.
+        self.level = self.shown_level();
+        self.timer = None;
+        // SAFETY: cancels our own timer; harmless if it isn't set.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CLOCK);
+        }
+        if !self.tracking_mouse && !self.gaming {
+            self.set_state(self.resting_state());
+        }
+    }
+
+    /// The timer's clock changed, or it ended.
+    fn on_clock(&mut self) {
+        let Some(timer) = self.timer else {
+            return;
+        };
+        let now = Instant::now();
+        if timer.is_over(now) {
+            self.timer = None;
+            self.on_timer_done(timer.read(now));
+            return;
+        }
+        // SAFETY: one-shot use of a timer on our own window, set again on
+        // each tick. A millisecond late, so the clock has already changed.
+        unsafe {
+            let wait = timer.next_tick(now).as_millis() as u32 + 1;
+            SetTimer(Some(self.hwnd), TIMER_CLOCK, wait, None);
+        }
+        let shown = !self.level_shown
+            && self.alert.is_none()
+            && matches!(self.island.state(), State::Level | State::Split);
+        if shown && let Some(level) = self.shown_level() {
+            self.island.set_level(level.fraction(), false, now);
+            if !self.animating {
+                self.render();
+            }
+        }
+    }
+
+    fn on_timer_done(&mut self, reading: Reading) {
+        eprintln!("[timer] done");
+        // SAFETY: cancels our own timer; plays a system sound asynchronously.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_CLOCK);
+            let _ = PlaySoundW(w!("Notification.Reminder"), None, SND_ALIAS | SND_ASYNC);
+        }
+        self.level = Some(Level::Timer(reading));
+        // During a game the sound is enough.
+        if self.gaming {
+            return;
+        }
+        self.alert = Some(reading);
+        self.level_shown = false;
+        // SAFETY: one-shot timer on our own window.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_LEVEL);
+            SetTimer(Some(self.hwnd), TIMER_ALERT, ALERT_MS, None);
+        }
+        self.island.set_level(0.0, false, Instant::now());
+        self.set_state(State::Alert);
+        self.start_animating();
+    }
+
+    /// Stops showing that the countdown ended.
+    fn end_alert(&mut self) {
+        if self.alert.is_none() {
+            return;
+        }
+        self.alert = None;
+        // SAFETY: cancels our own timer.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER_ALERT);
+        }
+        self.set_state(self.resting_state());
     }
 
     /// How a level is shown: next to the song if there is one, or else in the
@@ -858,11 +980,18 @@ impl App {
     fn on_level_over(&mut self) {
         self.level_shown = false;
         if matches!(self.island.state(), State::Level | State::Split) {
-            let next = if self.tracking_mouse {
+            let next = if self.tracking_mouse && self.timer.is_none() {
                 State::Compact
             } else {
-                self.rest
+                self.resting_state()
             };
+            // Back to the timer's bar from the level's.
+            if let Some(level) = self.shown_level()
+                && self.timer.is_some()
+            {
+                self.island
+                    .set_level(level.fraction(), true, Instant::now());
+            }
             self.set_state(next);
         }
     }
@@ -1243,6 +1372,8 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             app.on_level_over();
         }),
         WM_TIMER if wparam.0 == TIMER_MEDIA => with_app(App::on_media_timer),
+        WM_TIMER if wparam.0 == TIMER_CLOCK => with_app(App::on_clock),
+        WM_TIMER if wparam.0 == TIMER_ALERT => with_app(App::end_alert),
         WM_TIMER if wparam.0 == TIMER_LINGER => with_app(|app| {
             // SAFETY: cancels our own timer.
             unsafe {
@@ -1252,7 +1383,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }),
         // The menu runs a modal loop, so it is shown without borrowing the app.
         tray::WM_TRAY if tray::opens_menu(lparam) => {
-            match tray::show_menu(hwnd) {
+            let timing = with_app(|app| app.timer.is_some()).unwrap_or(false);
+            match tray::show_menu(hwnd, timing) {
+                Some(tray::Command::Timer(minutes)) => {
+                    with_app(|app| app.start_timer(Timer::countdown(minutes, Instant::now())));
+                }
+                Some(tray::Command::Stopwatch) => {
+                    with_app(|app| app.start_timer(Timer::stopwatch(Instant::now())));
+                }
+                Some(tray::Command::StopTimer) => {
+                    with_app(App::stop_timer);
+                }
                 Some(tray::Command::OpenConfig) => tray::open_config(),
                 Some(tray::Command::ToggleStartWithWindows) => tray::toggle_start_with_windows(),
                 // SAFETY: ends the message loop on this thread.
@@ -1275,6 +1416,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 return;
             }
             app.set_pressed(false);
+            if app.alert.is_some() {
+                app.end_alert();
+                return;
+            }
             let next = if app.island.state() == State::Expanded {
                 State::Compact
             } else {

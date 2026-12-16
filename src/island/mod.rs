@@ -74,6 +74,8 @@ pub enum State {
     Level,
     /// The song stays in the main pill and the level gets its own bubble.
     Split,
+    /// A level that needs attention, bigger: a timer that ended.
+    Alert,
     Expanded,
 }
 
@@ -81,7 +83,7 @@ impl State {
     fn rank(self) -> u8 {
         match self {
             State::Idle => 0,
-            State::Compact | State::Level | State::Split => 1,
+            State::Compact | State::Level | State::Split | State::Alert => 1,
             State::Expanded => 2,
         }
     }
@@ -91,6 +93,7 @@ impl State {
         match self {
             State::Idle => (126.0, 36.0, 18.0),
             State::Compact | State::Level | State::Split => (240.0, 40.0, 20.0),
+            State::Alert => (240.0, 56.0, 28.0),
             State::Expanded => (400.0, 180.0, 44.0),
         }
     }
@@ -104,7 +107,7 @@ impl State {
         match self {
             State::Idle => Content::None,
             State::Compact | State::Split => Content::Compact,
-            State::Level => Content::Level,
+            State::Level | State::Alert => Content::Level,
             State::Expanded => Content::Expanded,
         }
     }
