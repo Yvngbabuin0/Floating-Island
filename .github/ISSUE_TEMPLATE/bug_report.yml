@@ -1,0 +1,42 @@
+name: Bug report
+description: Something doesn't work as expected
+title: "fix: "
+labels: ["type: fix"]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. ...
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version and build
+      placeholder: Windows 11 24H2 (26100.xxxx)
+    validations:
+      required: true
+  - type: input
+    id: display
+    attributes:
+      label: Monitor setup
+      description: Resolution, refresh rate, scaling, number of monitors.
+      placeholder: 2560x1440 @ 144 Hz, 125%, single monitor
+  - type: input
+    id: version
+    attributes:
+      label: Floating Island version or commit
+  - type: textarea
+    id: extra
+    attributes:
+      label: Logs, screenshots or recordings
