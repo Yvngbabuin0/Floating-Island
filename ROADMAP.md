@@ -74,9 +74,48 @@ Only the pill and its motion. No real data.
 - [x] Installer and versioning scheme
 - [x] User-facing README with screenshots
 
-## Later (post v1)
+## M7 — 0.2.0 release
 
-- Notifications (needs package identity / MSIX)
 - [x] Glass style option (instead of Acrylic or Mica, which turn solid on a window that never has focus)
+- [x] Brightness of external monitors with the mouse wheel
+- [x] Renderer polish: DPI changes, glass under the CPU budget, transparency changes
+- [ ] A full day of normal use (music, games, volume, brightness) without problems
+- [ ] Publish 0.2.0 with its installer
+
+**Exit:** 0.2.0 is on GitHub Releases, and its installer works on a clean PC.
+
+## M8 — More live activities
+
+- [ ] Timer and stopwatch, started from the tray menu or a hotkey; the time
+      left shows in the compact view or in the bubble
+- [ ] Microphone and camera in use, with the app using them
+- [ ] Bluetooth headphones: connected, and their battery when Windows knows it
+
+**Exit:** each activity shows in compact, expanded and split views, and the
+priority rules decide which one gets the main bubble.
+
+## M9 — File shelf
+
+- [ ] Drop files on the island to keep them on a shelf
+- [ ] Drag them out again into any app
+- [ ] Quick actions: open, copy the path, share with Windows' share window
+- [ ] The shelf survives a restart
+
+**Exit:** files dragged from Explorer onto the island can be dropped into
+another app later, and the shelf never holds the files themselves, only links.
+
+## M10 — Choose your widgets
+
+- [ ] Choose which widgets show in the expanded view, and their order
+- [ ] A small settings window instead of editing the TOML file by hand
+
+**Exit:** every option in the config file can be changed from the window.
+
+## Later
+
+- Notifications (needs package identity / MSIX). Replying from the island
+  isn't possible: Windows lets apps read notifications, not use their buttons.
 - Multi-monitor support
-- Timers, calendar, call indicators
+- Calendar (also needs package identity) and call indicators
+- Clipboard history and an app launcher, if Windows' own (Win+V, search)
+  turn out not to be enough

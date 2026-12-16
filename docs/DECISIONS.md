@@ -231,17 +231,20 @@ it keeps blurring an inactive window and can be cut to any shape. So the
 renderer moved from DirectComposition to Windows.UI.Composition, which draws
 with the same Direct2D surfaces.
 
-- The blur only goes through effects, so `render/mask.rs` implements
-  Direct2D's alpha mask as a composition effect. The mask is the island's
-  shape, drawn on its own surface, so the blur follows it exactly, the liquid
-  neck included. A 50% black tint goes on top.
-- That second surface costs a pass per frame. The solid style doesn't need
-  it, and draws the shape and content in one pass as before.
+- The blur only goes through effects, so `render/effect.rs` implements
+  Direct2D's alpha mask and color matrix as composition effects.
+- The island is drawn as before, on one surface, but its shape is a 50%
+  black tint instead of black. The blur under it is cut out with that same
+  surface, its opacity doubled, so it follows the shape exactly, the liquid
+  neck included. Glass costs no more than solid.
 - Without Windows' transparency effects the blur is missing, so the island
   falls back to solid. It follows that setting while running.
-- Animating nonstop costs about 10% more than before in the solid style, and
-  about 20% more in glass. Splitting and merging nonstop, the costliest case,
-  takes about 1.05% of the CPU in glass, just over the budget.
+- Windows.UI.Composition sends each frame to the compositor with more work
+  than DirectComposition did: animating nonstop takes about 15% more CPU
+  than before, in both styles. Splitting and merging nonstop, the costliest
+  case, takes about 0.75% of the CPU.
+- Drawing only the part of the surface the island covers saved 2–3% of the
+  CPU, too little for the bookkeeping, so the whole surface is still drawn.
 
 ## 2026-12-16 — The wheel changes the monitor's brightness
 
@@ -258,3 +261,9 @@ where the level can't be seen.
 
 Anyone can use, change and share the code as long as they keep the copyright
 notice. GPL-3.0 was the alternative, to keep published changes open.
+
+## 2026-12-16 — The island comes back when Windows minimizes it
+
+Turning Windows' transparency effects on or off minimizes the island, which
+then never shows again. It isn't a window anyone can restore by hand: it has
+no taskbar button. So it restores itself, unless gaming mode hid it.
