@@ -80,7 +80,7 @@ With reduced motion the bubble fades in place.
 | Hover | Scale 1.00 → 1.03 (`snappy`) |
 | Press | Squash to 0.97, then rebound |
 | Expand | Soft, low-opacity shadow that grows with the shape |
-| Color | Pure black pill, like the iPhone. Acrylic may come later as an option. |
+| Color | Pure black pill, like the iPhone. Optional glass: a dark tint over a blur of what is behind. |
 
 ## 6. Frame pacing
 

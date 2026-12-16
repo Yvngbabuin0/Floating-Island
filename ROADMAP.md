@@ -77,6 +77,6 @@ Only the pill and its motion. No real data.
 ## Later (post v1)
 
 - Notifications (needs package identity / MSIX)
-- Acrylic or Mica style option
+- [x] Glass style option (instead of Acrylic or Mica, which turn solid on a window that never has focus)
 - Multi-monitor support
 - Timers, calendar, call indicators

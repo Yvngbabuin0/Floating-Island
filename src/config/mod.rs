@@ -23,6 +23,7 @@ const PATH_VARIABLE: &str = "FLOATING_ISLAND_CONFIG";
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     pub position: Position,
+    pub appearance: Appearance,
     pub animation: Animation,
     pub behavior: Behavior,
     pub features: Features,
@@ -34,6 +35,23 @@ pub struct Config {
 pub struct Position {
     pub offset_x: f32,
     pub offset_y: f32,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Appearance {
+    pub style: Style,
+}
+
+/// How the island is filled.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Style {
+    /// Black, like Apple's.
+    #[default]
+    Solid,
+    /// A dark tint over a blur of what is behind it.
+    Glass,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -185,6 +203,14 @@ mod tests {
     #[test]
     fn empty_file_uses_defaults() {
         assert_eq!(parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn glass_style() {
+        let config = parse("[appearance]\nstyle = \"glass\"\n").unwrap();
+        assert_eq!(config.appearance.style, Style::Glass);
+        assert_eq!(Config::default().appearance.style, Style::Solid);
+        assert!(parse("[appearance]\nstyle = \"acrylic\"\n").is_err());
     }
 
     #[test]

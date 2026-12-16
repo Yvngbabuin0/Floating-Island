@@ -222,6 +222,27 @@ the pointer doesn't count as being over the island there.
 - Only one island runs per session. A named mutex tells the second one to exit.
 - The installer isn't signed, so SmartScreen may warn about it.
 
+## 2026-12-16 — Glass style, with Windows.UI.Composition
+
+Windows 11's Acrylic and Mica turn solid when the window isn't active, and the
+island never is. The undocumented blur that some taskbar tools use ignores
+the window's shape. Windows.UI.Composition's host backdrop brush does neither:
+it keeps blurring an inactive window and can be cut to any shape. So the
+renderer moved from DirectComposition to Windows.UI.Composition, which draws
+with the same Direct2D surfaces.
+
+- The blur only goes through effects, so `render/mask.rs` implements
+  Direct2D's alpha mask as a composition effect. The mask is the island's
+  shape, drawn on its own surface, so the blur follows it exactly, the liquid
+  neck included. A 50% black tint goes on top.
+- That second surface costs a pass per frame. The solid style doesn't need
+  it, and draws the shape and content in one pass as before.
+- Without Windows' transparency effects the blur is missing, so the island
+  falls back to solid. It follows that setting while running.
+- Animating nonstop costs about 10% more than before in the solid style, and
+  about 20% more in glass. Splitting and merging nonstop, the costliest case,
+  takes about 1.05% of the CPU in glass, just over the budget.
+
 ## 2026-12-16 — The wheel changes the monitor's brightness
 
 External monitors take their brightness over DDC/CI, but never report it, and

@@ -17,6 +17,7 @@ use windows::Win32::Graphics::Gdi::{
     ScreenToClient, SetWindowRgn,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, TME_LEAVE,
@@ -33,11 +34,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
     WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
-use windows::core::{BOOL, Result, w};
+use windows::core::{BOOL, PCWSTR, Result, w};
 
 mod tray;
 
-use crate::config::{Config, Position};
+use crate::config::{Config, Position, Style};
 use crate::island::{Button, Frame, Island, State};
 use crate::render::{Renderer, View, canvas_pixels};
 use crate::system::osd::{Popup, WM_POPUP, volume_key_pressed};
@@ -199,7 +200,7 @@ pub fn run(config: Config) -> Result<()> {
     stay_visible_in_peek(hwnd);
     // SAFETY: `hwnd` is the window we just created on this thread.
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    let renderer = Renderer::new(hwnd, dpi)?;
+    let renderer = Renderer::new(hwnd, dpi, wants_glass(&config))?;
     place_window(hwnd, dpi, &config.position);
     register_hotkeys(hwnd);
     let tray = tray::Tray::new(hwnd, dpi);
@@ -298,6 +299,42 @@ fn union(a: &RECT, b: &RECT) -> RECT {
         right: a.right.max(b.right),
         bottom: a.bottom.max(b.bottom),
     }
+}
+
+/// Whether to draw the glass style: the config asks for it, and Windows'
+/// transparency effects are on. Without them the blur would be missing.
+fn wants_glass(config: &Config) -> bool {
+    config.appearance.style == Style::Glass && transparency_effects()
+}
+
+fn transparency_effects() -> bool {
+    let mut value = 1u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: reads one DWORD into a local of that size.
+    let result = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"),
+            w!("EnableTransparency"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&raw mut value).cast()),
+            Some(&mut size),
+        )
+    };
+    // On when the value is missing, like Windows.
+    result.is_err() || value != 0
+}
+
+/// Whether a `WM_SETTINGCHANGE` names this setting.
+fn is_setting(lparam: LPARAM, name: &str) -> bool {
+    if lparam.0 == 0 {
+        return false;
+    }
+    // SAFETY: for WM_SETTINGCHANGE a non-null lparam is a NUL-terminated
+    // string from the sender.
+    let text = unsafe { PCWSTR(lparam.0 as *const u16).to_string() };
+    text.is_ok_and(|text| text == name)
 }
 
 fn message_loop() {
@@ -422,7 +459,7 @@ impl App {
             // The GPU device was lost or reset: rebuild everything once.
             eprintln!("[render] {error}; recreating renderer");
             self.renderer.detach();
-            match Renderer::new(self.hwnd, self.dpi) {
+            match Renderer::new(self.hwnd, self.dpi, wants_glass(&self.config)) {
                 Ok(renderer) => {
                     self.renderer = renderer;
                     self.upload_artwork();
@@ -1058,6 +1095,17 @@ impl App {
         }
     }
 
+    /// Windows' transparency effects may have been turned on or off.
+    fn on_transparency_changed(&mut self) {
+        if self.config.appearance.style != Style::Glass {
+            return;
+        }
+        if let Err(error) = self.renderer.set_glass(wants_glass(&self.config)) {
+            eprintln!("[render] can't switch the glass style: {error}");
+        }
+        self.render();
+    }
+
     fn on_dpi_changed(&mut self, dpi: u32) {
         self.dpi = dpi.max(96);
         place_window(self.hwnd, self.dpi, &self.config.position);
@@ -1250,6 +1298,10 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                     None
                 }
             }
+        }
+        // Sent with this text when transparency effects are turned on or off.
+        WM_SETTINGCHANGE if is_setting(lparam, "ImmersiveColorSet") => {
+            with_app(App::on_transparency_changed)
         }
         WM_SETTINGCHANGE if wparam.0 == SPI_SETCLIENTAREAANIMATION.0 as usize => {
             with_app(|app| app.set_reduced_motion(reduced_motion()))
