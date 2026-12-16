@@ -313,3 +313,13 @@ no taskbar button. So it restores itself, unless gaming mode hid it.
 - The shell takes 200–400 ms for six thumbnails, which would freeze the
   island as it expands. They load on a thread, from startup and whenever
   the shelf changes, so they are ready before the island opens.
+
+## 2026-12-16 — File shelf, part 2: drag out and share
+
+- Dragging a file out uses the shell's own data object and drag, so it
+  looks and behaves as from Explorer. It offers copy and link, never move:
+  the shelf would lose a file moved somewhere else. While it lasts, the
+  island ignores the file passing over itself.
+- Sharing uses `IDataTransferManagerInterop`. Windows only opens the share
+  window for the window in front, which the island never is, so it is
+  brought forward first; that works because the menu was just used.

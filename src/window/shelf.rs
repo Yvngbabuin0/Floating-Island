@@ -4,7 +4,15 @@
 //! Drag and drop calls arrive on the window's thread while the window isn't
 //! busy, so they reach the app directly.
 
+use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+
+use windows::ApplicationModel::DataTransfer::{DataRequestedEventArgs, DataTransferManager};
+use windows::Foundation::Collections::IIterable;
+use windows::Foundation::TypedEventHandler;
+use windows::Storage::{IStorageItem, StorageFile};
+use windows::Win32::UI::Shell::IDataTransferManagerInterop;
+use windows::core::{AgileReference, Interface, factory};
 
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HWND, LPARAM, POINT, POINTL, WPARAM};
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
@@ -18,7 +26,8 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
 use windows::Win32::UI::Shell::{
-    DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, SHOpenFolderAndSelectItems, ShellExecuteW,
+    BHID_DataObject, DragQueryFileW, HDROP, ILCreateFromPathW, ILFree, IShellItem,
+    SHCreateItemFromParsingName, SHDoDragDrop, SHOpenFolderAndSelectItems, ShellExecuteW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, MF_SEPARATOR, MF_STRING, PostMessageW,
@@ -27,20 +36,23 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{HSTRING, PCWSTR, Ref, Result, implement, w};
 
 use super::{App, with_app};
+use crate::widgets::shelf::display_name;
 
 /// What the menu of a file on the shelf offers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileCommand {
     Open,
     ShowInFolder,
+    Share,
     CopyPath,
     Remove,
     Clear,
 }
 
-const COMMANDS: [(FileCommand, PCWSTR); 4] = [
+const COMMANDS: [(FileCommand, PCWSTR); 5] = [
     (FileCommand::Open, w!("Open")),
     (FileCommand::ShowInFolder, w!("Show in folder")),
+    (FileCommand::Share, w!("Share")),
     (FileCommand::CopyPath, w!("Copy path")),
     (FileCommand::Remove, w!("Remove from shelf")),
 ];
@@ -79,6 +91,69 @@ pub fn show_menu(hwnd: HWND) -> Option<FileCommand> {
             n if n == COMMANDS.len() + 1 => Some(FileCommand::Clear),
             n => COMMANDS.get(n - 1).map(|(command, _)| *command),
         }
+    }
+}
+
+/// Drags a file out of the shelf, as Explorer would: the files are copied,
+/// or linked, never moved. Returns when it was dropped or cancelled.
+pub fn drag_out(hwnd: HWND, file: &Path) {
+    // SAFETY: plain shell calls; the drag runs its own modal loop and the
+    // data object lives until it returns.
+    let result = unsafe {
+        SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(file.as_os_str()), None)
+            .and_then(|item| item.BindToHandler::<_, IDataObject>(None, &BHID_DataObject))
+            .and_then(|data| {
+                SHDoDragDrop(Some(hwnd), &data, None, DROPEFFECT_COPY | DROPEFFECT_LINK)
+            })
+    };
+    if let Err(error) = result {
+        eprintln!("[shelf] could not drag {}: {error}", file.display());
+    }
+}
+
+/// Opens Windows' share window for a file.
+pub fn share(hwnd: HWND, file: &Path) {
+    if let Err(error) = try_share(hwnd, file) {
+        eprintln!("[shelf] could not share {}: {error}", file.display());
+    }
+}
+
+thread_local! {
+    /// The handler that fills the share window, removed before the next.
+    static SHARING: RefCell<Option<(DataTransferManager, i64)>> = const { RefCell::new(None) };
+}
+
+fn try_share(hwnd: HWND, file: &Path) -> Result<()> {
+    let item: IStorageItem = StorageFile::GetFileFromPathAsync(&HSTRING::from(file.as_os_str()))?
+        .join()?
+        .cast()?;
+    let items = AgileReference::new(&IIterable::<IStorageItem>::from_marshaled(vec![Some(
+        item,
+    )])?)?;
+    let title = HSTRING::from(display_name(file));
+    let interop = factory::<DataTransferManager, IDataTransferManagerInterop>()?;
+    // SAFETY: our own window.
+    let manager: DataTransferManager = unsafe { interop.GetForWindow(hwnd)? };
+    let handler =
+        TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(move |_, args| {
+            if let Some(args) = args.as_ref() {
+                let data = args.Request()?.Data()?;
+                data.Properties()?.SetTitle(&title)?;
+                data.SetStorageItemsReadOnly(&items.resolve()?)?;
+            }
+            Ok(())
+        });
+    let token = manager.DataRequested(&handler)?;
+    SHARING.with(|sharing| {
+        if let Some((manager, token)) = sharing.replace(Some((manager, token))) {
+            let _ = manager.RemoveDataRequested(token);
+        }
+    });
+    // SAFETY: our own window. Windows only shows the share window for the
+    // window in front, which the island never is on its own.
+    unsafe {
+        let _ = SetForegroundWindow(hwnd);
+        interop.ShowShareUIForWindow(hwnd)
     }
 }
 
@@ -179,10 +254,13 @@ impl IDropTarget_Impl for DropTarget_Impl {
         _: &POINTL,
         effect_out: *mut DROPEFFECT,
     ) -> Result<()> {
+        // A file dragged out of the shelf passes over the island first.
+        let ours = with_app(|app| app.dragging_out).unwrap_or(false);
         // SAFETY: a plain query on the object Windows lends us.
-        let files = data
-            .as_ref()
-            .is_some_and(|data| unsafe { data.QueryGetData(&FILES) }.is_ok());
+        let files = !ours
+            && data
+                .as_ref()
+                .is_some_and(|data| unsafe { data.QueryGetData(&FILES) }.is_ok());
         // SAFETY: Windows passes a valid pointer to the allowed effects.
         unsafe {
             *effect_out = if files {
@@ -273,6 +351,7 @@ impl App {
         match command {
             FileCommand::Open => open(&file),
             FileCommand::ShowInFolder => show_in_folder(&file),
+            FileCommand::Share => share(self.hwnd, &file),
             FileCommand::CopyPath => copy_path(self.hwnd, &file),
             FileCommand::Remove => {
                 self.shelf.remove(index);
