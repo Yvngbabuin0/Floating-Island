@@ -35,6 +35,9 @@ pub const ICON_VOLUME_LOW: &str = "\u{E993}";
 pub const ICON_VOLUME_MEDIUM: &str = "\u{E994}";
 pub const ICON_VOLUME_HIGH: &str = "\u{E995}";
 pub const ICON_BRIGHTNESS: &str = "\u{E706}";
+pub const ICON_TIMER: &str = "\u{E823}";
+pub const ICON_STOPWATCH: &str = "\u{E916}";
+pub const ICON_ALARM: &str = "\u{EA8F}";
 
 /// A battery filled to the nearest tenth, with a bolt when `plugged`.
 pub fn battery_icon(percent: u32, plugged: bool) -> &'static str {
@@ -205,7 +208,28 @@ impl Text {
             number,
             &self.number_format,
             color,
-            (right - 40.0, right),
+            (right - 60.0, right),
+            y,
+        );
+    }
+
+    /// A short line of text from `left`, centered vertically on `y`.
+    pub fn draw_label(
+        &self,
+        dc: &ID2D1DeviceContext,
+        brush: &ID2D1SolidColorBrush,
+        label: &str,
+        color: D2D1_COLOR_F,
+        left: f32,
+        y: f32,
+    ) {
+        line(
+            dc,
+            brush,
+            label,
+            &self.title_format,
+            color,
+            (left, left + SONG_WIDTH),
             y,
         );
     }

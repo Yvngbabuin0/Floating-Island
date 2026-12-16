@@ -23,7 +23,9 @@ Also:
 
   ![The expanded island in the glass style, over a colorful background](docs/images/glass.png)
 
-
+- **Timer and stopwatch**, started from the tray menu. The time shows on
+  the island, or in its bubble while music plays. When a timer ends, the
+  island grows to say so and plays a sound.
 - **Brightness**: on a laptop, when you press its keys. On a monitor, scroll
   the mouse wheel over the island to change it.
 - **Battery**, when you connect or remove the charger, and at 20% and 10%.
@@ -50,8 +52,10 @@ stay in `%APPDATA%\FloatingIsland`; delete that folder to remove them too.
   away to shrink it.
 - **Scroll** over the island to change the monitor's brightness.
 - **Next to the clock** there is a pill icon, maybe under the "Show
-  hidden icons" arrow. Its menu has **Open config**, **Start with Windows** and
-  **Quit**.
+  hidden icons" arrow. Its menu has **Timer** (1 to 60 minutes),
+  **Stopwatch**, **Stop timer** while one runs, **Open config**, **Start with
+  Windows** and **Quit**.
+- **Click** the island to close the "Time's up" message.
 - **Ctrl+Alt+Q** also quits.
 
 ## Settings

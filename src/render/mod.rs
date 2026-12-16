@@ -92,6 +92,7 @@ const ISLAND_COLOR: D2D1_COLOR_F = rgba(0.0, 0.0, 0.0, 1.0);
 /// text.
 const GLASS_TINT: D2D1_COLOR_F = rgba(0.0, 0.0, 0.0, 0.5);
 const GREEN: D2D1_COLOR_F = rgba(0.3, 0.85, 0.45, 1.0);
+const ORANGE: D2D1_COLOR_F = rgba(1.0, 0.62, 0.04, 1.0);
 const RED: D2D1_COLOR_F = rgba(1.0, 0.32, 0.28, 1.0);
 const TRANSPARENT: D2D1_COLOR_F = rgba(0.0, 0.0, 0.0, 0.0);
 
@@ -859,12 +860,25 @@ impl Renderer {
         let (icon, ink) = level_look(&level);
         self.text
             .draw_icon(&self.dc, &self.brush, icon, ink, left, y);
-        let percent = level.percent().to_string();
+        if let Level::Timer(reading) = level
+            && reading.done
+        {
+            self.text
+                .draw_label(&self.dc, &self.brush, "Time's up", ink, left + 32.0, y);
+            return;
+        }
+        let label = level.label();
         self.text
-            .draw_number(&self.dc, &self.brush, &percent, ink, right, y);
+            .draw_number(&self.dc, &self.brush, &label, ink, right, y);
 
+        // Room for the number: a percentage, or a clock.
+        let room = match level {
+            Level::Timer(reading) if reading.seconds >= 3600 => 56.0,
+            Level::Timer(_) => 42.0,
+            _ => 34.0,
+        };
         let bar = left + 30.0;
-        let width = right - 34.0 - bar;
+        let width = right - room - bar;
         let top = y - HEIGHT / 2.0;
         self.rounded(bar, top, width, HEIGHT, HEIGHT / 2.0, gray(0.22));
         let filled = width * position;
@@ -1085,6 +1099,9 @@ fn level_look(level: &Level) -> (&'static str, D2D1_COLOR_F) {
             };
             (icon, ink)
         }
+        Level::Timer(reading) if reading.done => (text::ICON_ALARM, ORANGE),
+        Level::Timer(reading) if reading.stopwatch => (text::ICON_STOPWATCH, white),
+        Level::Timer(_) => (text::ICON_TIMER, ORANGE),
     }
 }
 
