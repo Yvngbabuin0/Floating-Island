@@ -89,7 +89,9 @@ Only the pill and its motion. No real data.
 - [x] Timer and stopwatch, started from the tray menu; the time shows in the
       pill or in the bubble, and the island grows and plays a sound when a
       timer ends
-- [ ] Microphone and camera in use, with the app using them
+- [x] Microphone in use, with the app using it
+- Camera in use: dropped. Windows has no documented way to tell, and since
+  26H2 it no longer writes the registry entries that used to say
 - [ ] Bluetooth headphones: connected, and their battery when Windows knows it
 
 **Exit:** each activity shows in compact, expanded and split views, and the

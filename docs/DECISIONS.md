@@ -282,3 +282,18 @@ no taskbar button. So it restores itself, unless gaming mode hid it.
 - When a countdown ends, the island grows with "Time's up" and plays
   Windows' reminder sound, until clicked or for 30 seconds. During a game
   only the sound plays.
+
+## 2026-12-16 — Microphone in use, without the camera
+
+- Windows used to write, for each app, when it last started and stopped
+  using the microphone and the camera, under `CapabilityAccessManager` in
+  the registry. Since Windows 11 26H2 it no longer does: it keeps them in a
+  database that only the system can read.
+- The microphone comes from Core Audio instead: every app that records has
+  an active session on an input device. Windows tells when sessions and
+  devices change, so a thread waits without using the CPU and then looks at
+  all the sessions again. That needs a multithreaded COM apartment, so it
+  has its own thread.
+- The camera has no such API, so it is left out.
+- When an app starts recording, the island says which one for 3 seconds,
+  like the battery, then keeps an orange dot on the right of the main pill.

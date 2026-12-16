@@ -26,6 +26,8 @@ Also:
 - **Timer and stopwatch**, started from the tray menu. The time shows on
   the island, or in its bubble while music plays. When a timer ends, the
   island grows to say so and plays a sound.
+- **Microphone**: when an app starts recording, the island says which one,
+  then keeps an orange dot while it records.
 - **Brightness**: on a laptop, when you press its keys. On a monitor, scroll
   the mouse wheel over the island to change it.
 - **Battery**, when you connect or remove the charger, and at 20% and 10%.
@@ -74,6 +76,7 @@ and open the island again to apply the changes.
 | `features` | `volume` | `true` | Show the volume when it changes |
 | `features` | `brightness` | `true` | Show the brightness, and change the monitor's with the wheel |
 | `features` | `battery` | `true` | Show battery events |
+| `features` | `microphone` | `true` | Say when an app starts recording, and show a dot while it does |
 | `features` | `hide_windows_popup` | `true` | Hide the Windows popup for what the island shows instead |
 
 A key you leave out keeps its default. If the file has a mistake, the island

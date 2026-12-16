@@ -38,6 +38,7 @@ pub const ICON_BRIGHTNESS: &str = "\u{E706}";
 pub const ICON_TIMER: &str = "\u{E823}";
 pub const ICON_STOPWATCH: &str = "\u{E916}";
 pub const ICON_ALARM: &str = "\u{EA8F}";
+pub const ICON_MICROPHONE: &str = "\u{E720}";
 
 /// A battery filled to the nearest tenth, with a bolt when `plugged`.
 pub fn battery_icon(percent: u32, plugged: bool) -> &'static str {
