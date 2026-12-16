@@ -111,6 +111,7 @@ pub struct Features {
     pub volume: bool,
     pub brightness: bool,
     pub battery: bool,
+    pub microphone: bool,
     pub hide_windows_popup: bool,
 }
 
@@ -122,6 +123,7 @@ impl Default for Features {
             volume: true,
             brightness: true,
             battery: true,
+            microphone: true,
             hide_windows_popup: true,
         }
     }

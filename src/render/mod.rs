@@ -115,6 +115,8 @@ pub struct View {
     pub hovered: Option<Button>,
     pub pressed: Option<Button>,
     pub level: Option<Level>,
+    /// An app records, shown as a dot.
+    pub microphone: bool,
 }
 
 pub struct Renderer {
@@ -146,6 +148,8 @@ pub struct Renderer {
     /// Album art of the current song.
     artwork: Option<ID2D1BitmapBrush1>,
     text: Text,
+    /// What a [`Level::Microphone`] says, such as "Microphone · Discord".
+    notice: String,
     dpi: f32,
 }
 
@@ -258,6 +262,7 @@ impl Renderer {
                 round_ends,
                 artwork: None,
                 text: Text::new()?,
+                notice: String::new(),
                 dpi: dpi as f32,
             };
             renderer.size_visuals()?;
@@ -310,6 +315,11 @@ impl Renderer {
     }
 
     /// The title and artist to draw from now on.
+    /// What the next [`Level::Microphone`] says.
+    pub fn set_notice(&mut self, notice: String) {
+        self.notice = notice;
+    }
+
     pub fn set_text(&mut self, song: Option<(&str, &str)>) -> Result<()> {
         let (title, artist) = song.unwrap_or(("Nothing playing", ""));
         self.text.set_song(title, artist)
@@ -518,6 +528,8 @@ impl Renderer {
                 self.dc.SetTransform(&island);
                 self.bubble_content(&bubble, &level, frame.level)?;
             }
+            self.dc.SetTransform(&island);
+            self.microphone_dot(frame, media);
         }
         Ok(())
     }
@@ -850,6 +862,20 @@ impl Renderer {
         Ok(())
     }
 
+    /// An orange dot at the right of the main pill while an app records.
+    fn microphone_dot(&self, frame: &Frame, media: &View) {
+        if !media.microphone {
+            return;
+        }
+        let right = frame.center_x + frame.width / 2.0;
+        let (x, y) = if frame.content == Content::Expanded {
+            (right - 24.0, frame.top + 20.0)
+        } else {
+            (right - 9.0, frame.top + frame.height / 2.0)
+        };
+        self.ellipse(x, y, 3.0, ORANGE);
+    }
+
     /// Icon, bar and percentage, centered on `y`. `position` is the animated
     /// position of the bar.
     fn level(&self, level: Option<Level>, position: f32, left: f32, right: f32, y: f32) {
@@ -860,11 +886,14 @@ impl Renderer {
         let (icon, ink) = level_look(&level);
         self.text
             .draw_icon(&self.dc, &self.brush, icon, ink, left, y);
-        if let Level::Timer(reading) = level
-            && reading.done
-        {
+        let label = match level {
+            Level::Timer(reading) if reading.done => Some("Time's up"),
+            Level::Microphone => Some(self.notice.as_str()),
+            _ => None,
+        };
+        if let Some(label) = label {
             self.text
-                .draw_label(&self.dc, &self.brush, "Time's up", ink, left + 32.0, y);
+                .draw_label(&self.dc, &self.brush, label, ink, left + 32.0, y);
             return;
         }
         let label = level.label();
@@ -1102,6 +1131,7 @@ fn level_look(level: &Level) -> (&'static str, D2D1_COLOR_F) {
         Level::Timer(reading) if reading.done => (text::ICON_ALARM, ORANGE),
         Level::Timer(reading) if reading.stopwatch => (text::ICON_STOPWATCH, white),
         Level::Timer(_) => (text::ICON_TIMER, ORANGE),
+        Level::Microphone => (text::ICON_MICROPHONE, ORANGE),
     }
 }
 

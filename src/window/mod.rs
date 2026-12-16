@@ -52,6 +52,7 @@ use crate::widgets::artwork::Artwork;
 use crate::widgets::battery::{Battery, BatteryWatcher, WM_BATTERY};
 use crate::widgets::brightness::{BrightnessWatcher, WM_BRIGHTNESS};
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
+use crate::widgets::microphone::{MicrophoneWatcher, WM_MICROPHONE};
 use crate::widgets::monitor::{MonitorBrightness, WM_MONITOR_BRIGHTNESS};
 use crate::widgets::timer::{Reading, Timer};
 use crate::widgets::volume::{Volume, VolumeWatcher, WM_VOLUME, WM_VOLUME_DEVICE};
@@ -78,7 +79,8 @@ const TIMER_LINGER: usize = 4;
 const OVERSHOOT_MARGIN: f32 = 10.0;
 /// How long the volume stays in view after the last change.
 const LEVEL_MS: u32 = 1500;
-/// The battery isn't shown in answer to a key, so it takes longer to notice.
+/// The battery and the microphone aren't shown in answer to a key, so they
+/// take longer to notice.
 const BATTERY_MS: u32 = 3000;
 const TIMER_LEVEL: usize = 5;
 /// How long after Windows shows its popup we decide what it is for, and how
@@ -162,6 +164,10 @@ struct App {
     wheel: i32,
     /// `None` when turned off in the config.
     battery_watcher: Option<BatteryWatcher>,
+    /// `None` when turned off in the config, or on failure.
+    microphone_watcher: Option<MicrophoneWatcher>,
+    /// The app recording, if any.
+    recording: Option<String>,
     /// The last known battery status; `None` without a battery.
     battery: Option<Battery>,
     /// The last change of the volume or the brightness, or press of a volume key.
@@ -235,6 +241,11 @@ pub fn run(config: Config) -> Result<()> {
         .brightness
         .then(|| BrightnessWatcher::new(hwnd));
     let battery = config.features.battery.then(|| BatteryWatcher::new(hwnd));
+    let microphone = config
+        .features
+        .microphone
+        .then(|| MicrophoneWatcher::new(hwnd))
+        .flatten();
     let media = config
         .features
         .media
@@ -269,6 +280,8 @@ pub fn run(config: Config) -> Result<()> {
         monitor_brightness: None,
         wheel: 0,
         battery_watcher: battery,
+        microphone_watcher: microphone,
+        recording: None,
         battery: Battery::read(),
         reported: None,
         level: None,
@@ -467,6 +480,7 @@ impl App {
             hovered: self.hovered,
             pressed: self.pressed,
             level: self.shown_level(),
+            microphone: self.recording.is_some(),
         };
         if let Err(error) = self.renderer.draw(&frame, &media) {
             // The GPU device was lost or reset: rebuild everything once.
@@ -923,6 +937,31 @@ impl App {
         }
     }
 
+    /// An app started or stopped recording.
+    fn on_microphone(&mut self) {
+        let Some(watcher) = &self.microphone_watcher else {
+            return;
+        };
+        let app = watcher.app();
+        let started = self.recording.is_none() && app.is_some();
+        self.recording.clone_from(&app);
+        if let Some(app) = app
+            && started
+            && !self.gaming
+            && self.island.state() != State::Expanded
+        {
+            self.renderer.set_notice(format!("Microphone · {app}"));
+            self.show_level(Report {
+                from: Level::Microphone,
+                to: Level::Microphone,
+                at: Instant::now(),
+            });
+        } else if !self.animating {
+            // Only the dot changed.
+            self.render();
+        }
+    }
+
     fn popup_is_shown(&self) -> bool {
         self.popup.as_ref().is_some_and(Popup::is_shown)
     }
@@ -954,10 +993,10 @@ impl App {
 
     /// Shows a level for a moment. The newest one replaces the previous.
     fn show_level(&mut self, report: Report) {
-        let is_battery = matches!(report.to, Level::Battery(_));
-        // Windows has no popup for the battery: an open one is about
-        // something else.
-        if !is_battery && let Some(popup) = &mut self.popup {
+        let own = matches!(report.to, Level::Battery(_) | Level::Microphone);
+        // Windows has no popup for these: an open one is about something
+        // else.
+        if !own && let Some(popup) = &mut self.popup {
             popup.hide();
         }
         let now = Instant::now();
@@ -970,7 +1009,7 @@ impl App {
         self.level_shown = true;
         // SAFETY: one-shot timer on our own window; each change restarts it.
         unsafe {
-            let shown_ms = if is_battery { BATTERY_MS } else { LEVEL_MS };
+            let shown_ms = if own { BATTERY_MS } else { LEVEL_MS };
             SetTimer(Some(self.hwnd), TIMER_LEVEL, shown_ms, None);
         }
         self.set_state(self.level_state());
@@ -1356,6 +1395,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             None
         }
         WM_BATTERY => with_app(App::on_battery),
+        WM_MICROPHONE => with_app(App::on_microphone),
         WM_POPUP => with_app(|app| app.on_popup(HWND(wparam.0 as _), lparam.0 != 0)),
         WM_TIMER if wparam.0 == TIMER_POPUP => with_app(|app| {
             // SAFETY: cancels our own timer.

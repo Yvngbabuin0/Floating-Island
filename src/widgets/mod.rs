@@ -1,10 +1,11 @@
-//! Activity sources (media, volume, brightness, battery, timer). Widgets only
-//! emit events.
+//! Activity sources (media, volume, brightness, battery, timer, microphone).
+//! Widgets only emit events.
 
 pub mod artwork;
 pub mod battery;
 pub mod brightness;
 pub mod media;
+pub mod microphone;
 pub mod monitor;
 pub mod timer;
 pub mod volume;
@@ -18,6 +19,8 @@ pub enum Level {
     Brightness(u32),
     Battery(battery::Battery),
     Timer(timer::Reading),
+    /// An app started recording: the island says which.
+    Microphone,
 }
 
 impl Level {
@@ -28,6 +31,7 @@ impl Level {
             Level::Brightness(percent) => *percent as f32 / 100.0,
             Level::Battery(battery) => battery.percent as f32 / 100.0,
             Level::Timer(reading) => reading.fraction,
+            Level::Microphone => 1.0,
         }
     }
 
@@ -38,6 +42,7 @@ impl Level {
             Level::Brightness(percent) => percent.to_string(),
             Level::Battery(battery) => battery.percent.to_string(),
             Level::Timer(reading) => timer::clock(reading.seconds),
+            Level::Microphone => String::new(),
         }
     }
 
