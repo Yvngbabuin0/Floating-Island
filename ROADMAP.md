@@ -99,10 +99,11 @@ priority rules decide which one gets the main bubble.
 
 ## M9 — File shelf
 
-- [ ] Drop files on the island to keep them on a shelf
+- [x] Drop files on the island to keep them on a shelf
 - [ ] Drag them out again into any app
-- [ ] Quick actions: open, copy the path, share with Windows' share window
-- [ ] The shelf survives a restart
+- [x] Quick actions: open, show in folder, copy the path
+- [ ] Share with Windows' share window
+- [x] The shelf survives a restart
 
 **Exit:** files dragged from Explorer onto the island can be dropped into
 another app later, and the shelf never holds the files themselves, only links.

@@ -26,6 +26,10 @@ Also:
 - **Timer and stopwatch**, started from the tray menu. The time shows on
   the island, or in its bubble while music plays. When a timer ends, the
   island grows to say so and plays a sound.
+- **File shelf**: drag files onto the island to keep them for later. They
+  show in a row under the player: click one to open it, or right-click it
+  to show it in its folder, copy its path or remove it. The shelf keeps
+  links, not copies, and up to 6 files.
 - **Microphone**: when an app starts recording, the island says which one,
   then keeps an orange dot while it records.
 - **Brightness**: on a laptop, when you press its keys. On a monitor, scroll

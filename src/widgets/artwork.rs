@@ -1,5 +1,6 @@
 //! Album art: decodes a player's thumbnail into a small square of pixels.
 
+use std::path::Path;
 use windows::Storage::Streams::IRandomAccessStreamReference;
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
@@ -8,7 +9,14 @@ use windows::Win32::Graphics::Imaging::{
 };
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance, IStream};
 use windows::Win32::System::WinRT::CreateStreamOverRandomAccessStream;
-use windows::core::Result;
+
+use windows::Win32::Foundation::SIZE;
+use windows::Win32::Graphics::Gdi::{DeleteObject, HPALETTE};
+use windows::Win32::Graphics::Imaging::{IWICBitmapSource, WICBitmapUsePremultipliedAlpha};
+use windows::Win32::UI::Shell::{
+    IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK,
+};
+use windows::core::{HSTRING, Interface, Result};
 
 /// Side of the decoded square in pixels: sharp at 64 DIP on a 200% screen.
 pub const ARTWORK_SIZE: u32 = 128;
@@ -37,9 +45,46 @@ impl Artwork {
             let frame = wic
                 .CreateDecoderFromStream(stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)?
                 .GetFrame(0)?;
+            Self::from_source(&wic, &frame.cast()?)
+        }
+    }
+
+    /// A file's thumbnail, or its icon, as Explorer shows it. COM must be
+    /// initialized on this thread.
+    pub fn of_file(path: &Path) -> Result<Self> {
+        // SAFETY: plain shell and WIC calls; the bitmap is deleted below.
+        unsafe {
+            let item: IShellItemImageFactory =
+                SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)?;
+            let side = ARTWORK_SIZE as i32;
+            let bitmap = item.GetImage(SIZE { cx: side, cy: side }, SIIGBF_BIGGERSIZEOK)?;
+            let wic: IWICImagingFactory =
+                CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
+            let source = wic.CreateBitmapFromHBITMAP(
+                bitmap,
+                HPALETTE::default(),
+                WICBitmapUsePremultipliedAlpha,
+            );
+            let _ = DeleteObject(bitmap.into());
+            let mut artwork = Self::from_source(&wic, &source?.cast()?)?;
+            // Photo thumbnails come without opacity.
+            if artwork.pixels.chunks(4).all(|pixel| pixel[3] == 0) {
+                for pixel in artwork.pixels.chunks_mut(4) {
+                    pixel[3] = 255;
+                }
+            }
+            Ok(artwork)
+        }
+    }
+
+    /// Crops the middle square and scales it to [`ARTWORK_SIZE`].
+    fn from_source(wic: &IWICImagingFactory, source: &IWICBitmapSource) -> Result<Self> {
+        // SAFETY: standard WIC pipeline over valid interfaces; the output
+        // buffer has exactly the size passed to CopyPixels.
+        unsafe {
             let converted = wic.CreateFormatConverter()?;
             converted.Initialize(
-                &frame,
+                source,
                 &GUID_WICPixelFormat32bppPBGRA,
                 WICBitmapDitherTypeNone,
                 None,

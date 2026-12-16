@@ -64,8 +64,10 @@ use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::island::swap::Look;
 use crate::island::{
-    Bubble, Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame,
+    Bubble, Button, CANVAS_HEIGHT, CANVAS_WIDTH, CORNER_SMOOTHING, Content, Frame, ShelfRow,
 };
+use windows::Win32::Graphics::DirectWrite::IDWriteTextLayout;
+
 use crate::widgets::Level;
 use crate::widgets::artwork::{ARTWORK_SIZE, Artwork};
 use crate::widgets::media::Controls;
@@ -117,6 +119,16 @@ pub struct View {
     pub level: Option<Level>,
     /// An app records, shown as a dot.
     pub microphone: bool,
+    /// The shelf's file under the pointer.
+    pub shelf_hovered: Option<usize>,
+    /// Files are being dragged over the island.
+    pub shelf_drop: bool,
+}
+
+/// A file on the shelf, ready to draw.
+struct Tile {
+    name: IDWriteTextLayout,
+    icon: Option<ID2D1Bitmap1>,
 }
 
 pub struct Renderer {
@@ -148,6 +160,8 @@ pub struct Renderer {
     /// Album art of the current song.
     artwork: Option<ID2D1BitmapBrush1>,
     text: Text,
+    /// The files on the shelf.
+    shelf: Vec<Tile>,
     /// What a [`Level::Microphone`] says, such as "Microphone · Discord".
     notice: String,
     dpi: f32,
@@ -263,6 +277,7 @@ impl Renderer {
                 artwork: None,
                 text: Text::new()?,
                 notice: String::new(),
+                shelf: Vec::new(),
                 dpi: dpi as f32,
             };
             renderer.size_visuals()?;
@@ -331,6 +346,34 @@ impl Renderer {
         let Some(artwork) = artwork else {
             return Ok(());
         };
+        let brush = D2D1_BITMAP_BRUSH_PROPERTIES1 {
+            extendModeX: D2D1_EXTEND_MODE_CLAMP,
+            extendModeY: D2D1_EXTEND_MODE_CLAMP,
+            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+        };
+        let bitmap = self.bitmap(artwork)?;
+        // SAFETY: plain brush creation over our own bitmap.
+        self.artwork = Some(unsafe { self.dc.CreateBitmapBrush(&bitmap, Some(&brush), None)? });
+        Ok(())
+    }
+
+    /// The files to show on the shelf, with their names and icons.
+    pub fn set_shelf(&mut self, files: &[(String, Option<&Artwork>)]) -> Result<()> {
+        let width = ShelfRow::TILE_WIDTH - 4.0;
+        self.shelf = files
+            .iter()
+            .map(|(name, icon)| {
+                Ok(Tile {
+                    name: self.text.file_name(name, width)?,
+                    icon: icon.map(|icon| self.bitmap(icon)).transpose()?,
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(())
+    }
+
+    /// Uploads square pixels of [`ARTWORK_SIZE`].
+    fn bitmap(&self, artwork: &Artwork) -> Result<ID2D1Bitmap1> {
         let size = D2D_SIZE_U {
             width: ARTWORK_SIZE,
             height: ARTWORK_SIZE,
@@ -346,23 +389,16 @@ impl Renderer {
             bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
             colorContext: ManuallyDrop::new(None),
         };
-        let brush = D2D1_BITMAP_BRUSH_PROPERTIES1 {
-            extendModeX: D2D1_EXTEND_MODE_CLAMP,
-            extendModeY: D2D1_EXTEND_MODE_CLAMP,
-            interpolationMode: D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-        };
         // SAFETY: `pixels` holds ARTWORK_SIZE rows of ARTWORK_SIZE * 4 bytes,
         // which Direct2D copies.
         unsafe {
-            let bitmap = self.dc.CreateBitmap(
+            self.dc.CreateBitmap(
                 size,
                 Some(artwork.pixels.as_ptr().cast()),
                 ARTWORK_SIZE * 4,
                 &props,
-            )?;
-            self.artwork = Some(self.dc.CreateBitmapBrush(&bitmap, Some(&brush), None)?);
+            )
         }
-        Ok(())
     }
 
     pub fn draw(&mut self, frame: &Frame, media: &View) -> Result<()> {
@@ -857,9 +893,89 @@ impl Renderer {
                 for button in Button::ALL {
                     self.button(button, frame, media)?;
                 }
+                self.shelf_row(frame, media);
             }
         }
         Ok(())
+    }
+
+    /// The files on the shelf, under the player; while files are dragged
+    /// over, also a place to drop them.
+    fn shelf_row(&self, frame: &Frame, media: &View) {
+        if self.shelf.is_empty() && !media.shelf_drop {
+            return;
+        }
+        let left = frame.center_x - frame.width / 2.0;
+        let right = frame.center_x + frame.width / 2.0;
+        let top = ShelfRow::top(frame);
+        self.rounded(
+            left + 20.0,
+            top - 6.0,
+            right - left - 40.0,
+            1.0,
+            0.5,
+            gray(0.2),
+        );
+        if media.shelf_drop {
+            self.rounded(
+                left + 14.0,
+                top + 4.0,
+                right - left - 28.0,
+                62.0,
+                14.0,
+                gray(0.13),
+            );
+            if self.shelf.is_empty() {
+                self.text.draw_label(
+                    &self.dc,
+                    &self.brush,
+                    "Drop files to keep them here",
+                    gray(0.6),
+                    left + 112.0,
+                    top + 35.0,
+                );
+            }
+        }
+        for (index, tile) in self.shelf.iter().enumerate() {
+            let x = ShelfRow::tile_left(frame, index);
+            if media.shelf_hovered == Some(index) {
+                self.rounded(
+                    x + 2.0,
+                    top + 4.0,
+                    ShelfRow::TILE_WIDTH - 4.0,
+                    62.0,
+                    12.0,
+                    gray(0.18),
+                );
+            }
+            if let Some(icon) = &tile.icon {
+                let rect = D2D_RECT_F {
+                    left: x + 12.0,
+                    top: top + 10.0,
+                    right: x + 48.0,
+                    bottom: top + 46.0,
+                };
+                // SAFETY: called while drawing.
+                unsafe {
+                    self.dc.DrawBitmap(
+                        icon,
+                        Some(&rect),
+                        1.0,
+                        D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
+                        None,
+                        None,
+                    );
+                }
+            }
+            self.text.draw_layout(
+                &self.dc,
+                &self.brush,
+                &tile.name,
+                gray(0.85),
+                x + 2.0,
+                top + 48.0,
+            );
+        }
     }
 
     /// An orange dot at the right of the main pill while an app records.

@@ -7,6 +7,7 @@ pub mod brightness;
 pub mod media;
 pub mod microphone;
 pub mod monitor;
+pub mod shelf;
 pub mod timer;
 pub mod volume;
 

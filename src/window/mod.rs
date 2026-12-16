@@ -6,7 +6,9 @@
 //! every spring settles.
 
 use std::cell::RefCell;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
@@ -18,6 +20,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::Media::Audio::{PlaySoundW, SND_ALIAS, SND_ASYNC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Ole::{IDropTarget, RegisterDragDrop, RevokeDragDrop};
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -32,15 +35,17 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
     ShowWindow, TranslateMessage, WHEEL_DELTA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
     WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW,
-    WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
+    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
+mod shelf;
 mod tray;
 
 use crate::config::{Config, Position, Style};
-use crate::island::{Button, Frame, Island, State};
+use crate::island::{Button, Frame, Island, ShelfRow, State};
 use crate::render::{Renderer, View, canvas_pixels};
 use crate::system::osd::{Popup, WM_POPUP, volume_key_pressed};
 use crate::system::{
@@ -54,6 +59,7 @@ use crate::widgets::brightness::{BrightnessWatcher, WM_BRIGHTNESS};
 use crate::widgets::media::{Command, MediaWatcher, NowPlaying, WM_MEDIA, now_ticks};
 use crate::widgets::microphone::{MicrophoneWatcher, WM_MICROPHONE};
 use crate::widgets::monitor::{MonitorBrightness, WM_MONITOR_BRIGHTNESS};
+use crate::widgets::shelf::{Icons, Shelf, WM_SHELF_ICONS, display_name, load_icons};
 use crate::widgets::timer::{Reading, Timer};
 use crate::widgets::volume::{Volume, VolumeWatcher, WM_VOLUME, WM_VOLUME_DEVICE};
 
@@ -93,6 +99,9 @@ const TIMER_CLOCK: usize = 7;
 /// How long the island shows that a timer ended, unless clicked.
 const ALERT_MS: u32 = 30_000;
 const TIMER_ALERT: usize = 8;
+/// After files are dropped, the island stays open this long unless the
+/// pointer moves on it.
+const DROP_LINGER_MS: u32 = 1500;
 /// `ABN_FULLSCREENAPP`: a fullscreen app opened or closed.
 const ABN_FULLSCREENAPP: usize = 2;
 /// `WM_MOUSELEAVE` lives in the Controls bindings; defined here to avoid the dependency.
@@ -178,6 +187,18 @@ struct App {
     popup: Option<Popup>,
     /// `level` is still shown, or would be without the pointer.
     level_shown: bool,
+    /// Files dropped on the island, kept for later.
+    shelf: Shelf,
+    /// Icons of the files on the shelf, once loaded; `None` without one.
+    shelf_icons: HashMap<PathBuf, Option<Artwork>>,
+    /// Files whose icons are loading, and where they arrive.
+    loading_icons: HashSet<PathBuf>,
+    icon_inbox: Arc<Mutex<Icons>>,
+    /// Files are being dragged over the island.
+    dragging_files: bool,
+    /// The shelf's file under the pointer, and the one pressed.
+    shelf_hovered: Option<usize>,
+    pressed_file: Option<usize>,
     /// The countdown or stopwatch started from the tray menu.
     timer: Option<Timer>,
     /// The countdown that ended, while the island shows it.
@@ -287,6 +308,13 @@ pub fn run(config: Config) -> Result<()> {
         level: None,
         popup: None,
         level_shown: false,
+        shelf: Shelf::default(),
+        shelf_icons: HashMap::new(),
+        loading_icons: HashSet::new(),
+        icon_inbox: Arc::default(),
+        dragging_files: false,
+        shelf_hovered: None,
+        pressed_file: None,
         timer: None,
         alert: None,
         media_timer: None,
@@ -297,8 +325,15 @@ pub fn run(config: Config) -> Result<()> {
         reduced_motion: reduced,
     };
     app.watch_volume();
+    app.shelf = Shelf::load();
+    app.refresh_shelf();
     app.render();
     APP.with(|cell| *cell.borrow_mut() = Some(app));
+    let drop_target: IDropTarget = shelf::DropTarget.into();
+    // SAFETY: our own window; revoked before the window goes.
+    if let Err(error) = unsafe { RegisterDragDrop(hwnd, &drop_target) } {
+        eprintln!("[shelf] files can't be dropped: {error}");
+    }
 
     if gaming.is_none() {
         // SAFETY: shows our own window without activating it.
@@ -307,6 +342,10 @@ pub fn run(config: Config) -> Result<()> {
         }
     }
     message_loop();
+    // SAFETY: undoes the registration above.
+    unsafe {
+        let _ = RevokeDragDrop(hwnd);
+    }
     APP.with(|cell| cell.borrow_mut().take());
     Ok(())
 }
@@ -408,6 +447,9 @@ fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 
 impl App {
     fn set_state(&mut self, state: State) {
+        if state == State::Expanded {
+            self.prepare_shelf();
+        }
         if !self.gaming && self.island.set_state(state, Instant::now()) {
             #[cfg(debug_assertions)]
             eprintln!("[island] → {state:?}");
@@ -481,6 +523,8 @@ impl App {
             pressed: self.pressed,
             level: self.shown_level(),
             microphone: self.recording.is_some(),
+            shelf_hovered: self.shelf_hovered,
+            shelf_drop: self.dragging_files,
         };
         if let Err(error) = self.renderer.draw(&frame, &media) {
             // The GPU device was lost or reset: rebuild everything once.
@@ -1207,6 +1251,122 @@ impl App {
     }
 
     /// The expanded view's button at a mouse message's position.
+    /// Before the expanded view shows: forgets files deleted meanwhile.
+    fn prepare_shelf(&mut self) {
+        if self.shelf.forget_missing() {
+            self.refresh_shelf();
+        }
+    }
+
+    /// Gives the renderer the shelf as it is now, and starts loading the
+    /// icons it doesn't have yet.
+    fn refresh_shelf(&mut self) {
+        let files = self.shelf.files();
+        self.shelf_icons.retain(|file, _| files.contains(file));
+        let missing: Vec<PathBuf> = files
+            .iter()
+            .filter(|file| {
+                !self.shelf_icons.contains_key(*file) && !self.loading_icons.contains(*file)
+            })
+            .cloned()
+            .collect();
+        if !missing.is_empty() {
+            self.loading_icons.extend(missing.iter().cloned());
+            load_icons(self.hwnd, missing, Arc::clone(&self.icon_inbox));
+        }
+        let tiles: Vec<_> = files
+            .iter()
+            .map(|file| {
+                let icon = self.shelf_icons.get(file).and_then(Option::as_ref);
+                (display_name(file), icon)
+            })
+            .collect();
+        if let Err(error) = self.renderer.set_shelf(&tiles) {
+            eprintln!("[shelf] {error}");
+        }
+        self.shelf_hovered = None;
+        if self.island.set_shelf(
+            !self.shelf.is_empty() || self.dragging_files,
+            Instant::now(),
+        ) {
+            self.start_animating();
+        } else if !self.animating {
+            self.render();
+        }
+    }
+
+    /// Icons loaded on their thread arrived.
+    fn on_shelf_icons(&mut self) {
+        let icons = self
+            .icon_inbox
+            .lock()
+            .map(|mut inbox| std::mem::take(&mut *inbox))
+            .unwrap_or_default();
+        for (file, icon) in icons {
+            self.loading_icons.remove(&file);
+            self.shelf_icons.insert(file, icon);
+        }
+        self.refresh_shelf();
+    }
+
+    /// Files started or stopped being dragged over the island.
+    fn on_drag_files(&mut self, on: bool) {
+        if on == self.dragging_files {
+            return;
+        }
+        self.dragging_files = on;
+        if on {
+            self.set_state(State::Expanded);
+        }
+        if self
+            .island
+            .set_shelf(on || !self.shelf.is_empty(), Instant::now())
+        {
+            self.start_animating();
+        }
+        if !on && !self.tracking_mouse {
+            self.set_state(self.resting_state());
+        }
+        if !self.animating {
+            self.render();
+        }
+    }
+
+    fn on_files_dropped(&mut self, files: &[PathBuf]) {
+        self.dragging_files = false;
+        if !files.is_empty() {
+            let dropped = self.shelf.add(files);
+            eprintln!("[shelf] added {}, {dropped} old ones went", files.len());
+            self.refresh_shelf();
+        }
+        // The pointer is over the island, but Windows doesn't say so after a
+        // drop: it shrinks unless the pointer moves on it.
+        // SAFETY: one-shot timer on our own window.
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_COLLAPSE, DROP_LINGER_MS, None);
+        }
+    }
+
+    /// The shelf's file at a mouse message's position.
+    fn file_at(&self, lparam: LPARAM) -> Option<usize> {
+        if self.island.state() != State::Expanded {
+            return None;
+        }
+        let scale = self.dpi as f32 / 96.0;
+        let x = f32::from(lparam.0 as i16) / scale;
+        let y = f32::from((lparam.0 >> 16) as i16) / scale;
+        ShelfRow::at(x, y, &self.island.frame(), self.shelf.files().len())
+    }
+
+    fn set_shelf_hovered(&mut self, hovered: Option<usize>) {
+        if hovered != self.shelf_hovered {
+            self.shelf_hovered = hovered;
+            if !self.animating {
+                self.render();
+            }
+        }
+    }
+
     fn button_at(&self, lparam: LPARAM) -> Option<Button> {
         if self.island.state() != State::Expanded {
             return None;
@@ -1343,10 +1503,13 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
                 app.set_state(State::Compact);
             }
             app.set_buttons(app.button_at(lparam), app.pressed);
+            app.set_shelf_hovered(app.file_at(lparam));
         }),
         WM_MOUSELEAVE => with_app(|app| {
             app.tracking_mouse = false;
             app.set_buttons(None, None);
+            app.set_shelf_hovered(None);
+            app.pressed_file = None;
             // SAFETY: one-shot timer on our own window.
             unsafe {
                 SetTimer(
@@ -1396,6 +1559,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         WM_BATTERY => with_app(App::on_battery),
         WM_MICROPHONE => with_app(App::on_microphone),
+        WM_SHELF_ICONS => with_app(App::on_shelf_icons),
         WM_POPUP => with_app(|app| app.on_popup(HWND(wparam.0 as _), lparam.0 != 0)),
         WM_TIMER if wparam.0 == TIMER_POPUP => with_app(|app| {
             // SAFETY: cancels our own timer.
@@ -1442,11 +1606,35 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             }
             Some(())
         }
-        WM_LBUTTONDOWN => with_app(|app| match app.button_at(lparam) {
-            Some(button) => app.set_buttons(app.hovered, Some(button)),
-            None => app.set_pressed(true),
+        WM_LBUTTONDOWN => with_app(|app| {
+            if let Some(file) = app.file_at(lparam) {
+                app.pressed_file = Some(file);
+                return;
+            }
+            match app.button_at(lparam) {
+                Some(button) => app.set_buttons(app.hovered, Some(button)),
+                None => app.set_pressed(true),
+            }
         }),
+        // The menu runs a modal loop, so it is shown without borrowing the app.
+        WM_RBUTTONUP => {
+            if let Some(file) = with_app(|app| app.file_at(lparam)).flatten()
+                && let Some(command) = shelf::show_menu(hwnd)
+            {
+                with_app(|app| app.on_file_command(file, command));
+            }
+            Some(())
+        }
         WM_LBUTTONUP => with_app(|app| {
+            if let Some(file) = app.pressed_file.take() {
+                // Like a button: releasing elsewhere cancels the click.
+                if app.file_at(lparam) == Some(file)
+                    && let Some(path) = app.shelf.files().get(file)
+                {
+                    shelf::open(path);
+                }
+                return;
+            }
             if let Some(button) = app.pressed {
                 // Like any button: releasing elsewhere cancels the click.
                 if app.button_at(lparam) == Some(button) {
@@ -1683,7 +1871,7 @@ mod tests {
 
     #[test]
     fn centered_at_the_top_at_every_scale() {
-        for (dpi, expected) in [(96, (460, 220)), (120, (575, 275)), (144, (690, 330))] {
+        for (dpi, expected) in [(96, (460, 300)), (120, (575, 375)), (144, (690, 450))] {
             let r = window_rect(FULL_HD, dpi, &Position::default());
             assert_eq!(size(r), expected, "dpi {dpi}");
             assert_eq!(r.top, 0);
@@ -1716,7 +1904,7 @@ mod tests {
             bottom: -200 + 2160,
         };
         let r = window_rect(monitor, 192, &Position::default());
-        assert_eq!(size(r), (920, 440));
+        assert_eq!(size(r), (920, 600));
         assert_eq!(r.top, -200);
         assert_eq!(r.left, 1920 + (3840 - 920) / 2);
     }
