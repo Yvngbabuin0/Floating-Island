@@ -29,15 +29,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW,
-    HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer, LoadCursorW,
-    MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassExW,
-    SIZE_MINIMIZED, SPI_SETCLIENTAREAANIMATION, SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos,
-    ShowWindow, TranslateMessage, WHEEL_DELTA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED,
-    WM_HOTKEY, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_NCHITTEST, WM_POWERBROADCAST, WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER,
-    WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    GetSystemMetrics, HTCLIENT, HTTRANSPARENT, HWND_TOPMOST, IDC_ARROW, IsWindowVisible, KillTimer,
+    LoadCursorW, MA_NOACTIVATE, MSG, PM_REMOVE, PeekMessageW, PostMessageW, PostQuitMessage,
+    RegisterClassExW, SIZE_MINIMIZED, SM_CXDRAG, SM_CYDRAG, SPI_SETCLIENTAREAANIMATION,
+    SPI_SETWORKAREA, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
+    WHEEL_DELTA, WM_DESTROY, WM_DISPLAYCHANGE, WM_DPICHANGED, WM_HOTKEY, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCHITTEST, WM_POWERBROADCAST,
+    WM_QUIT, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_TIMER, WNDCLASSEXW, WS_EX_NOACTIVATE,
+    WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, PCWSTR, Result, w};
 
@@ -196,9 +196,11 @@ struct App {
     icon_inbox: Arc<Mutex<Icons>>,
     /// Files are being dragged over the island.
     dragging_files: bool,
-    /// The shelf's file under the pointer, and the one pressed.
+    /// The shelf's file under the pointer, and the one pressed, with where.
     shelf_hovered: Option<usize>,
-    pressed_file: Option<usize>,
+    pressed_file: Option<(usize, LPARAM)>,
+    /// A file from the shelf is being dragged out.
+    dragging_out: bool,
     /// The countdown or stopwatch started from the tray menu.
     timer: Option<Timer>,
     /// The countdown that ended, while the island shows it.
@@ -315,6 +317,7 @@ pub fn run(config: Config) -> Result<()> {
         dragging_files: false,
         shelf_hovered: None,
         pressed_file: None,
+        dragging_out: false,
         timer: None,
         alert: None,
         media_timer: None,
@@ -1358,6 +1361,34 @@ impl App {
         ShelfRow::at(x, y, &self.island.frame(), self.shelf.files().len())
     }
 
+    /// The file to drag out, once the pointer moved far enough with a file
+    /// pressed.
+    fn file_to_drag(&mut self, lparam: LPARAM) -> Option<PathBuf> {
+        let (file, start) = self.pressed_file?;
+        let point = |l: LPARAM| (i32::from(l.0 as i16), i32::from((l.0 >> 16) as i16));
+        let ((x0, y0), (x, y)) = (point(start), point(lparam));
+        // SAFETY: plain queries.
+        let (dx, dy) = unsafe { (GetSystemMetrics(SM_CXDRAG), GetSystemMetrics(SM_CYDRAG)) };
+        if (x - x0).abs() <= dx && (y - y0).abs() <= dy {
+            return None;
+        }
+        self.pressed_file = None;
+        self.dragging_out = true;
+        self.shelf.files().get(file).cloned()
+    }
+
+    /// A file dragged out of the shelf was dropped, or the drag cancelled.
+    fn after_drag_out(&mut self) {
+        self.dragging_out = false;
+        // The drag kept the mouse: Windows says nothing of where it is now.
+        self.tracking_mouse = false;
+        self.set_shelf_hovered(None);
+        // SAFETY: one-shot timer on our own window.
+        unsafe {
+            SetTimer(Some(self.hwnd), TIMER_COLLAPSE, DROP_LINGER_MS, None);
+        }
+    }
+
     fn set_shelf_hovered(&mut self, hovered: Option<usize>) {
         if hovered != self.shelf_hovered {
             self.shelf_hovered = hovered;
@@ -1484,27 +1515,36 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             return LRESULT(code as isize);
         }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
-        WM_MOUSEMOVE => with_app(|app| {
-            if !app.tracking_mouse {
-                let mut track = TRACKMOUSEEVENT {
-                    cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                    dwFlags: TME_LEAVE,
-                    hwndTrack: hwnd,
-                    dwHoverTime: 0,
-                };
-                // SAFETY: `track` is a valid, initialized struct for our window.
-                app.tracking_mouse = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+        WM_MOUSEMOVE => {
+            let drag = with_app(|app| {
+                if !app.tracking_mouse {
+                    let mut track = TRACKMOUSEEVENT {
+                        cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+                        dwFlags: TME_LEAVE,
+                        hwndTrack: hwnd,
+                        dwHoverTime: 0,
+                    };
+                    // SAFETY: `track` is a valid, initialized struct for our window.
+                    app.tracking_mouse = unsafe { TrackMouseEvent(&mut track) }.is_ok();
+                }
+                // SAFETY: cancels our own timer; harmless if it isn't set.
+                unsafe {
+                    let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
+                }
+                if app.island.state() == State::Idle {
+                    app.set_state(State::Compact);
+                }
+                app.set_buttons(app.button_at(lparam), app.pressed);
+                app.set_shelf_hovered(app.file_at(lparam));
+                app.file_to_drag(lparam)
+            });
+            // The drag runs a modal loop, so it starts without borrowing the app.
+            if let Some(file) = drag.flatten() {
+                shelf::drag_out(hwnd, &file);
+                with_app(App::after_drag_out);
             }
-            // SAFETY: cancels our own timer; harmless if it isn't set.
-            unsafe {
-                let _ = KillTimer(Some(hwnd), TIMER_COLLAPSE);
-            }
-            if app.island.state() == State::Idle {
-                app.set_state(State::Compact);
-            }
-            app.set_buttons(app.button_at(lparam), app.pressed);
-            app.set_shelf_hovered(app.file_at(lparam));
-        }),
+            Some(())
+        }
         WM_MOUSELEAVE => with_app(|app| {
             app.tracking_mouse = false;
             app.set_buttons(None, None);
@@ -1608,7 +1648,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
         }
         WM_LBUTTONDOWN => with_app(|app| {
             if let Some(file) = app.file_at(lparam) {
-                app.pressed_file = Some(file);
+                app.pressed_file = Some((file, lparam));
                 return;
             }
             match app.button_at(lparam) {
@@ -1626,7 +1666,7 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
             Some(())
         }
         WM_LBUTTONUP => with_app(|app| {
-            if let Some(file) = app.pressed_file.take() {
+            if let Some((file, _)) = app.pressed_file.take() {
                 // Like a button: releasing elsewhere cancels the click.
                 if app.file_at(lparam) == Some(file)
                     && let Some(path) = app.shelf.files().get(file)
