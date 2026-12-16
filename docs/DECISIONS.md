@@ -323,3 +323,16 @@ no taskbar button. So it restores itself, unless gaming mode hid it.
 - Sharing uses `IDataTransferManagerInterop`. Windows only opens the share
   window for the window in front, which the island never is, so it is
   brought forward first; that works because the menu was just used.
+
+## 2026-12-17 — Choosing what the expanded view shows
+
+- The expanded view has two pieces, the player and the shelf.
+  `[expanded] widgets` lists the ones to show, top to bottom, and
+  `hide_idle_player` leaves the player out while there is no song.
+- `island::Layout` says where each piece starts, and the island's height
+  follows it: everything that used fixed positions (artwork, title,
+  progress, buttons, the shelf's row) now reads them from the layout.
+- A piece with nothing to show leaves no gap. With no piece to show, the
+  player shows, so clicking the island always opens something.
+- Without the shelf in the list, files dragged over the island aren't
+  taken.

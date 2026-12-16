@@ -12,6 +12,7 @@ use std::{fs, io};
 use serde::Deserialize;
 
 use crate::anim::SpringConfig;
+use crate::island::Widget;
 
 /// The file written on first run: every option, its default and what it does.
 pub const DEFAULT_CONFIG: &str = include_str!("default.toml");
@@ -26,7 +27,27 @@ pub struct Config {
     pub appearance: Appearance,
     pub animation: Animation,
     pub behavior: Behavior,
+    pub expanded: Expanded,
     pub features: Features,
+}
+
+/// What the expanded view shows.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct Expanded {
+    /// The pieces, top to bottom.
+    pub widgets: Vec<Widget>,
+    /// Without a song, the player is left out.
+    pub hide_idle_player: bool,
+}
+
+impl Default for Expanded {
+    fn default() -> Self {
+        Self {
+            widgets: vec![Widget::Player, Widget::Shelf],
+            hide_idle_player: false,
+        }
+    }
 }
 
 /// Offset from the top center of the primary monitor, in DIPs.
@@ -205,6 +226,18 @@ mod tests {
     #[test]
     fn empty_file_uses_defaults() {
         assert_eq!(parse("").unwrap(), Config::default());
+    }
+
+    #[test]
+    fn expanded_view_widgets() {
+        let config = parse("[expanded]\nwidgets = [\"shelf\"]\nhide_idle_player = true\n").unwrap();
+        assert_eq!(config.expanded.widgets, [Widget::Shelf]);
+        assert!(config.expanded.hide_idle_player);
+        assert_eq!(
+            Config::default().expanded.widgets,
+            [Widget::Player, Widget::Shelf]
+        );
+        assert!(parse("[expanded]\nwidgets = [\"clock\"]\n").is_err());
     }
 
     #[test]

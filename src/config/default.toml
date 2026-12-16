@@ -24,6 +24,14 @@ collapse = "smooth"
 # leaves it, in milliseconds.
 collapse_delay_ms = 250
 
+[expanded]
+# What the expanded view shows, top to bottom: "player" (the song and its
+# buttons) and "shelf" (files dropped on the island). Leave one out to hide
+# it; without "shelf", files can't be dropped.
+widgets = ["player", "shelf"]
+# Leave the player out while nothing plays.
+hide_idle_player = false
+
 [features]
 # Hide the island while a fullscreen app or game is in front.
 gaming_mode = true

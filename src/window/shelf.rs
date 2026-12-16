@@ -254,8 +254,9 @@ impl IDropTarget_Impl for DropTarget_Impl {
         _: &POINTL,
         effect_out: *mut DROPEFFECT,
     ) -> Result<()> {
-        // A file dragged out of the shelf passes over the island first.
-        let ours = with_app(|app| app.dragging_out).unwrap_or(false);
+        // A file dragged out of the shelf passes over the island first, and
+        // without the shelf nothing is taken.
+        let ours = with_app(|app| app.dragging_out || !app.accepts_files()).unwrap_or(true);
         // SAFETY: a plain query on the object Windows lends us.
         let files = !ours
             && data

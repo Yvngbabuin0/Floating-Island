@@ -76,6 +76,8 @@ and open the island again to apply the changes.
 | `appearance` | `style` | `"solid"` | `"solid"` (black) or `"glass"`. Glass needs Windows' transparency effects on |
 | `animation` | `expand`, `collapse` | `"snappy"`, `"smooth"` | Movement: `"smooth"`, `"snappy"` or `"bouncy"` |
 | `behavior` | `collapse_delay_ms` | `250` | Wait before shrinking when the pointer leaves |
+| `expanded` | `widgets` | `["player", "shelf"]` | What the expanded view shows, top to bottom. Without `"shelf"`, files can't be dropped |
+| `expanded` | `hide_idle_player` | `false` | Leave the player out while nothing plays |
 | `features` | `gaming_mode` | `true` | Hide in fullscreen apps and games |
 | `features` | `media` | `true` | Show what is playing |
 | `features` | `volume` | `true` | Show the volume when it changes |
