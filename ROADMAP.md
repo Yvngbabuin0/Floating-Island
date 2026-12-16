@@ -80,7 +80,7 @@ Only the pill and its motion. No real data.
 - [x] Brightness of external monitors with the mouse wheel
 - [x] Renderer polish: DPI changes, glass under the CPU budget, transparency changes
 - [ ] A full day of normal use (music, games, volume, brightness) without problems
-- [ ] Publish 0.2.0 with its installer
+- [x] Publish 0.2.0 with its installer
 
 **Exit:** 0.2.0 is on GitHub Releases, and its installer works on a clean PC.
 
