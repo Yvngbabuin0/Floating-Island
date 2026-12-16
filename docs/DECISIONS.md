@@ -297,3 +297,19 @@ no taskbar button. So it restores itself, unless gaming mode hid it.
 - The camera has no such API, so it is left out.
 - When an app starts recording, the island says which one for 3 seconds,
   like the battery, then keeps an orange dot on the right of the main pill.
+
+## 2026-12-16 — File shelf, part 1: drop, keep and open
+
+- Files dragged onto the island go to a shelf that keeps their paths, not
+  copies, in `shelf.txt` next to the config file. It holds 6 files, as many
+  as fit in one row; adding more drops the oldest. Files deleted or moved
+  meanwhile disappear from it the next time the island expands.
+- The row goes under the player, so the expanded view grows by 76 DIPs when
+  the shelf has files, or while files are dragged over the island. The
+  canvas grew from 220 to 300 DIPs tall for it; animating costs the same.
+- Drag and drop needs OLE, so `main` initializes it instead of plain COM.
+  The drop asks for a link when the source allows one, since that is what
+  the shelf keeps.
+- The shell takes 200–400 ms for six thumbnails, which would freeze the
+  island as it expands. They load on a thread, from startup and whenever
+  the shelf changes, so they are ready before the island opens.

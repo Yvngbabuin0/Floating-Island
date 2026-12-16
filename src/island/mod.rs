@@ -12,9 +12,11 @@ use swap::{Look, Swap};
 
 /// Size of the window canvas the island is drawn in, in DIPs.
 pub const CANVAS_WIDTH: f32 = 460.0;
-pub const CANVAS_HEIGHT: f32 = 220.0;
+pub const CANVAS_HEIGHT: f32 = 300.0;
 /// Gap between the top of the screen and the island, in DIPs.
 pub const TOP_MARGIN: f32 = 10.0;
+/// How much taller the expanded view gets with the file shelf, in DIPs.
+pub const SHELF_HEIGHT: f32 = 76.0;
 /// Corner smoothing (0 = circular corners, 1 = fully smoothed squircle).
 pub const CORNER_SMOOTHING: f32 = 0.6;
 
@@ -180,6 +182,39 @@ impl Frame {
     }
 }
 
+/// The files on the shelf, in a row at the bottom of the expanded view.
+pub struct ShelfRow;
+
+impl ShelfRow {
+    /// Width of one file, in DIPs.
+    pub const TILE_WIDTH: f32 = 60.0;
+    /// Room on each side of the row.
+    const MARGIN: f32 = 20.0;
+
+    /// Top of the row: where the expanded view without the shelf ends.
+    pub fn top(frame: &Frame) -> f32 {
+        frame.top + State::Expanded.shape().1
+    }
+
+    /// Left edge of a file's tile.
+    pub fn tile_left(frame: &Frame, index: usize) -> f32 {
+        frame.center_x - frame.width / 2.0 + Self::MARGIN + index as f32 * Self::TILE_WIDTH
+    }
+
+    /// The file at a point of the canvas, out of `count`.
+    pub fn at(x: f32, y: f32, frame: &Frame, count: usize) -> Option<usize> {
+        if frame.content != Content::Expanded {
+            return None;
+        }
+        let top = Self::top(frame);
+        if y < top || y >= top + SHELF_HEIGHT || y >= frame.top + frame.height {
+            return None;
+        }
+        let index = ((x - Self::tile_left(frame, 0)) / Self::TILE_WIDTH).floor();
+        (index >= 0.0 && (index as usize) < count).then_some(index as usize)
+    }
+}
+
 /// The buttons in the expanded view.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Button {
@@ -243,6 +278,8 @@ pub struct Island {
     /// Position in the waveform, in seconds, and when it last moved.
     wave_time: f32,
     wave_moved: Option<Instant>,
+    /// The expanded view has the file shelf at the bottom.
+    shelf: bool,
 }
 
 impl Default for Island {
@@ -277,6 +314,36 @@ impl Island {
             wave_level: Animated::new(0.0, 0.002),
             wave_time: 0.0,
             wave_moved: None,
+            shelf: false,
+        }
+    }
+
+    /// Shows the file shelf in the expanded view, or hides it.
+    pub fn set_shelf(&mut self, on: bool, now: Instant) -> bool {
+        if on == self.shelf {
+            return false;
+        }
+        self.shelf = on;
+        if self.state != State::Expanded {
+            return false;
+        }
+        let (_, height, _) = self.shape_of(self.state);
+        if self.reduced_motion {
+            self.height.set(height);
+        } else {
+            let config = if on { self.expand } else { self.collapse };
+            self.height.animate_to(height, config, now, Duration::ZERO);
+        }
+        true
+    }
+
+    /// Target width, height and corner radius of a state, in DIPs.
+    fn shape_of(&self, state: State) -> (f32, f32, f32) {
+        let (width, height, radius) = state.shape();
+        if state == State::Expanded && self.shelf {
+            (width, height + SHELF_HEIGHT, radius)
+        } else {
+            (width, height, radius)
         }
     }
 
@@ -285,7 +352,7 @@ impl Island {
     pub fn set_reduced_motion(&mut self, on: bool) {
         self.reduced_motion = on;
         if on {
-            let (w, h, r) = self.state.shape();
+            let (w, h, r) = self.shape_of(self.state);
             self.width.set(w);
             self.height.set(h);
             self.radius.set(r);
@@ -402,7 +469,7 @@ impl Island {
         let expanding = state.rank() > self.state.rank();
         self.state = state;
 
-        let (w, h, r) = state.shape();
+        let (w, h, r) = self.shape_of(state);
         let split = state.split();
         // Splitting leaves the song alone.
         let content = self.pending_content.map_or(self.content, |(next, _)| next);
@@ -552,7 +619,7 @@ impl Island {
 
     /// Like [`Frame::bounds`], for where the current animation is heading.
     pub fn target_bounds(&self) -> (f32, f32, f32, f32) {
-        let (width, height, _) = self.state.shape();
+        let (width, height, _) = self.shape_of(self.state);
         let left = (CANVAS_WIDTH - width) / 2.0;
         let bubble = (BUBBLE_GAP + 2.0 * BUBBLE_RADIUS) * self.state.split();
         let right = left + width + bubble;
