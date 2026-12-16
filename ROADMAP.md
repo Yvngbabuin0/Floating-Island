@@ -110,7 +110,8 @@ another app later, and the shelf never holds the files themselves, only links.
 
 ## M10 — Choose your widgets
 
-- [ ] Choose which widgets show in the expanded view, and their order
+- [x] Choose which widgets show in the expanded view, and their order, and
+      leave the player out while nothing plays
 - [ ] A small settings window instead of editing the TOML file by hand
 
 **Exit:** every option in the config file can be changed from the window.

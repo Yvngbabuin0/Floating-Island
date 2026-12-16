@@ -45,7 +45,7 @@ mod shelf;
 mod tray;
 
 use crate::config::{Config, Position, Style};
-use crate::island::{Button, Frame, Island, ShelfRow, State};
+use crate::island::{Button, Frame, Island, Layout, ShelfRow, State, Widget};
 use crate::render::{Renderer, View, canvas_pixels};
 use crate::system::osd::{Popup, WM_POPUP, volume_key_pressed};
 use crate::system::{
@@ -1168,6 +1168,8 @@ impl App {
         } else {
             self.island.change_text(now);
         }
+        // Without a song the player may leave the expanded view.
+        self.update_layout();
         self.start_animating();
     }
 
@@ -1288,14 +1290,32 @@ impl App {
             eprintln!("[shelf] {error}");
         }
         self.shelf_hovered = None;
-        if self.island.set_shelf(
-            !self.shelf.is_empty() || self.dragging_files,
-            Instant::now(),
-        ) {
-            self.start_animating();
-        } else if !self.animating {
+        if !self.update_layout() && !self.animating {
             self.render();
         }
+    }
+
+    /// What the expanded view shows now.
+    fn layout(&self) -> Layout {
+        let expanded = &self.config.expanded;
+        let player = !(expanded.hide_idle_player && self.song.is_none());
+        let shelf = !self.shelf.is_empty() || self.dragging_files;
+        Layout::new(&expanded.widgets, player, shelf)
+    }
+
+    /// Brings the expanded view in line with [`App::layout`]. Returns whether
+    /// it animates.
+    fn update_layout(&mut self) -> bool {
+        let animates = self.island.set_layout(self.layout(), Instant::now());
+        if animates {
+            self.start_animating();
+        }
+        animates
+    }
+
+    /// Files can be dropped on the island.
+    fn accepts_files(&self) -> bool {
+        self.config.expanded.widgets.contains(&Widget::Shelf)
     }
 
     /// Icons loaded on their thread arrived.
@@ -1314,19 +1334,14 @@ impl App {
 
     /// Files started or stopped being dragged over the island.
     fn on_drag_files(&mut self, on: bool) {
-        if on == self.dragging_files {
+        if on == self.dragging_files || (on && !self.accepts_files()) {
             return;
         }
         self.dragging_files = on;
         if on {
             self.set_state(State::Expanded);
         }
-        if self
-            .island
-            .set_shelf(on || !self.shelf.is_empty(), Instant::now())
-        {
-            self.start_animating();
-        }
+        self.update_layout();
         if !on && !self.tracking_mouse {
             self.set_state(self.resting_state());
         }

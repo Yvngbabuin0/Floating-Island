@@ -857,14 +857,19 @@ impl Renderer {
     }
 
     fn song_artwork(&self, frame: &Frame) {
-        if matches!(frame.content, Content::Compact | Content::Expanded) {
+        let shown = match frame.content {
+            Content::Compact => true,
+            Content::Expanded => frame.layout.player.is_some(),
+            _ => false,
+        };
+        if shown {
             let (x, y, size, radius) = artwork_place(frame);
             self.album_art(x, y, size, radius);
         }
     }
 
     fn song_text(&self, frame: &Frame) {
-        if frame.content == Content::Expanded {
+        if frame.content == Content::Expanded && frame.layout.player.is_some() {
             let (x, y) = text_place(frame);
             self.text.draw_song(&self.dc, &self.brush, x, y);
         }
@@ -889,9 +894,12 @@ impl Renderer {
                 self.level(media.level, frame.level, left + 14.0, right - 16.0, mid);
             }
             Content::Expanded => {
-                self.progress(media, left + 20.0, right - 20.0, top + 108.0);
-                for button in Button::ALL {
-                    self.button(button, frame, media)?;
+                if let Some(player) = frame.layout.player {
+                    let y = top + player + 108.0;
+                    self.progress(media, left + 20.0, right - 20.0, y);
+                    for button in Button::ALL {
+                        self.button(button, frame, media)?;
+                    }
                 }
                 self.shelf_row(frame, media);
             }
@@ -902,20 +910,18 @@ impl Renderer {
     /// The files on the shelf, under the player; while files are dragged
     /// over, also a place to drop them.
     fn shelf_row(&self, frame: &Frame, media: &View) {
+        let left = frame.center_x - frame.width / 2.0;
+        let right = frame.center_x + frame.width / 2.0;
+        if let Some(y) = frame.layout.separator {
+            let y = frame.top + y;
+            self.rounded(left + 20.0, y, right - left - 40.0, 1.0, 0.5, gray(0.2));
+        }
+        let Some(top) = ShelfRow::top(frame) else {
+            return;
+        };
         if self.shelf.is_empty() && !media.shelf_drop {
             return;
         }
-        let left = frame.center_x - frame.width / 2.0;
-        let right = frame.center_x + frame.width / 2.0;
-        let top = ShelfRow::top(frame);
-        self.rounded(
-            left + 20.0,
-            top - 6.0,
-            right - left - 40.0,
-            1.0,
-            0.5,
-            gray(0.2),
-        );
         if media.shelf_drop {
             self.rounded(
                 left + 14.0,
@@ -1255,7 +1261,8 @@ fn level_look(level: &Level) -> (&'static str, D2D1_COLOR_F) {
 fn artwork_place(frame: &Frame) -> (f32, f32, f32, f32) {
     let left = frame.center_x - frame.width / 2.0;
     if frame.content == Content::Expanded {
-        (left + 20.0, frame.top + 20.0, 64.0, 14.0)
+        let player = frame.layout.player.unwrap_or(0.0);
+        (left + 20.0, frame.top + player + 20.0, 64.0, 14.0)
     } else {
         (left + 9.0, frame.top + frame.height / 2.0 - 12.0, 24.0, 6.0)
     }
@@ -1264,7 +1271,8 @@ fn artwork_place(frame: &Frame) -> (f32, f32, f32, f32) {
 /// Top left corner of the title and artist in the expanded view.
 fn text_place(frame: &Frame) -> (f32, f32) {
     let left = frame.center_x - frame.width / 2.0;
-    (left + 100.0, frame.top + 31.0)
+    let player = frame.layout.player.unwrap_or(0.0);
+    (left + 100.0, frame.top + player + 31.0)
 }
 
 fn create_d3d_device() -> Result<ID3D11Device> {
